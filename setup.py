@@ -10,6 +10,7 @@ from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 SOURCES = [
     "csrc/ext.cpp",
     "csrc/schedule.cu",
+    "csrc/routing.cu",
     "csrc/gemm_fp16_plain.cu",
     "csrc/gemm_fp16_swiglu.cu",
     "csrc/gemm_bf16_plain.cu",

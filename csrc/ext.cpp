@@ -150,10 +150,16 @@ void grouped_gemm(const Tensor& a, const Tensor& w, const Tensor& sched, Tensor&
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+std::vector<torch::Tensor> route_permute(const torch::Tensor& topk_ids, int64_t num_experts,
+                                         const std::optional<torch::Tensor>& weights);
+torch::Tensor combine(const torch::Tensor& out, int64_t topk);
+
 }  // namespace mgg
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("grouped_gemm", &mgg::grouped_gemm);
+  m.def("route_permute", &mgg::route_permute, py::arg("topk_ids"), py::arg("num_experts"), py::arg("weights") = py::none());
+  m.def("combine", &mgg::combine);
   m.def("make_schedule", &mgg::make_schedule);
   m.def("config_desc", &mgg::config_desc);
   m.def("config_supported", &mgg::config_supported);

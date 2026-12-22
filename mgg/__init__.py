@@ -124,7 +124,7 @@ def grouped_gemm(
         raise ValueError("schedule was built for a different tile height, expert count or row count")
     n_out = n // 2 if epilogue == "swiglu" else n
     if out is None:
-        rows = out_rows if out_rows is not None else (slots if c_rows is None else int(slots))
+        rows = out_rows if out_rows is not None else slots
         out = torch.empty(rows, n_out, dtype=a.dtype, device=a.device)
     _C.grouped_gemm(a, w, schedule.table, out, a_rows, c_rows, row_scale, slots, config, w_nk, _EPI[epilogue])
     return out
