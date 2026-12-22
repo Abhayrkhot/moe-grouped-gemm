@@ -159,3 +159,35 @@ def test_autotune_picks_a_supported_config_and_caches():
     assert mgg.autotune(a, w, offsets, iters=2) == cfg
     assert json.load(open(path))
     mgg.clear_tuning()
+
+
+def test_debug_mode_rejects_bad_indices_and_offsets():
+    offsets, slots = make_routing([10, 20])
+    a = rand(slots, 64, dtype=torch.float16)
+    w = rand(2, 64, 64, dtype=torch.float16)
+    bad_rows = torch.arange(slots, device="cuda", dtype=torch.int32)
+    bad_rows[3] = slots + 5
+    mgg.set_debug(True)
+    try:
+        with pytest.raises(IndexError):
+            mgg.grouped_gemm(a, w, offsets, a_rows=bad_rows, config=3)
+        bad_off = torch.tensor([0, 25, 20], dtype=torch.int32, device="cuda")
+        with pytest.raises(ValueError):
+            mgg.grouped_gemm(a, w, bad_off, slots=slots, config=3)
+        mgg.grouped_gemm(a, w, offsets, config=3)  # valid input still runs
+    finally:
+        mgg.set_debug(False)
+
+
+def test_out_of_contract_offsets_are_clamped_not_dereferenced():
+    # Without debug checks, offsets past the token dimension must shrink the work, not read or write out of bounds.
+    a = rand(32, 64, dtype=torch.float16)
+    w = rand(2, 64, 64, dtype=torch.float16)
+    offsets = torch.tensor([0, 20, 10_000], dtype=torch.int32, device="cuda")
+    out = mgg.grouped_gemm(a, w, offsets, slots=32, config=3)
+    torch.cuda.synchronize()
+    assert out.shape == (32, 64)
+    ref0 = a[:20].double() @ w[0].double().T
+    assert (out[:20].double() - ref0).abs().max().item() < 5e-2
+    ref1 = a[20:32].double() @ w[1].double().T  # expert 1 is clamped to the 12 rows that exist
+    assert (out[20:32].double() - ref1).abs().max().item() < 5e-2

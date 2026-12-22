@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Optional, Union
 
 import torch
@@ -26,9 +27,37 @@ __all__ = [
     "save_tuning",
     "load_tuning",
     "clear_tuning",
+    "set_debug",
 ]
 
 _EPI = {"plain": 0, "swiglu": 1}
+_DEBUG = os.environ.get("MGG_DEBUG", "0") not in ("", "0")
+
+
+def set_debug(enabled: bool) -> None:
+    """With debug on, index tensors are validated before every launch (this synchronizes with the GPU).
+
+    The kernels trust the *values* in `a_rows` / `c_rows` / `offsets`: checking them costs a device-to-host
+    read, which would break CUDA-graph capture and add latency. Turn this on (or set MGG_DEBUG=1) while
+    developing a router or when a result looks wrong.
+    """
+    global _DEBUG
+    _DEBUG = bool(enabled)
+
+
+def _check_indices(name: str, idx: Optional[torch.Tensor], upper: int, count: int) -> None:
+    if idx is None or count == 0:
+        return
+    head = idx[:count]
+    lo, hi = int(head.min()), int(head.max())
+    if lo < 0 or hi >= upper:
+        raise IndexError(f"{name} holds values in [{lo}, {hi}] but must lie in [0, {upper})")
+
+
+def _check_offsets(offsets: torch.Tensor, slots: int) -> None:
+    off = offsets.tolist()
+    if off[0] != 0 or any(b < a for a, b in zip(off, off[1:])) or off[-1] > slots:
+        raise ValueError(f"offsets must start at 0, be non-decreasing and end at most at slots={slots}: {off[:8]}...")
 
 
 def num_configs() -> int:
@@ -148,6 +177,11 @@ def grouped_gemm(
     elif schedule.bm != bm or schedule.slots < slots or schedule.num_experts != E:
         raise ValueError("schedule was built for a different tile height, expert count or row count")
     n_out = n // 2 if epilogue == "swiglu" else n
+    if _DEBUG:
+        _check_offsets(offsets, slots)
+        _check_indices("a_rows", a_rows, a.shape[0], slots)
+        if c_rows is not None:
+            _check_indices("c_rows", c_rows, out.shape[0] if out is not None else out_rows or slots, slots)
     if out is None:
         rows = out_rows if out_rows is not None else slots
         out = torch.empty(rows, n_out, dtype=a.dtype, device=a.device)
