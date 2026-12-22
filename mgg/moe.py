@@ -14,7 +14,7 @@ from typing import Optional
 
 import torch
 
-from . import _C, Schedule, config_desc, grouped_gemm, select_config, wgrad
+from . import Schedule, config_desc, grouped_gemm, ops, select_config, wgrad
 
 
 def _is_debug() -> bool:
@@ -52,13 +52,13 @@ def route(topk_ids: torch.Tensor, num_experts: int, weights: Optional[torch.Tens
             raise IndexError(f"topk_ids holds values in [{lo}, {hi}] but must lie in [0, {num_experts})")
     if weights is not None:
         weights = weights.to(torch.float32).contiguous()
-    offsets, order, a_rows, sw = _C.route_permute(topk_ids, num_experts, weights)
+    offsets, order, a_rows, sw = ops.route_permute(topk_ids, num_experts, weights)
     return Routing(offsets, order, a_rows, sw if weights is not None else None, topk_ids.shape[1], num_experts)
 
 
 def combine(out: torch.Tensor, topk: int) -> torch.Tensor:
     """Sum the topk rows of each token (rows in (token, k) order) with FP32 accumulation."""
-    return _C.combine(out.contiguous(), topk)
+    return ops.combine(out.contiguous(), topk)
 
 
 def moe_forward(
@@ -134,12 +134,12 @@ class _MoEFunction(torch.autograd.Function):
         s_up = Schedule(r.offsets, config_desc(cfg_up)["bm"], slots)
         s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
         gu = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, schedule=s_up)
-        act = _C.swiglu_fwd(gu, None)
+        act = ops.swiglu_fwd(gu, None)
         o = grouped_gemm(
             act, w_down, r.offsets, c_rows=r.order, out_rows=slots, slots=slots, config=cfg_dn, schedule=s_dn
         )
         w32 = topk_weights.to(torch.float32).contiguous()
-        y = _C.combine_weighted(o, w32.reshape(-1), r.topk)
+        y = ops.combine_weighted(o, w32.reshape(-1), r.topk)
         ctx.save_for_backward(x, w_up, w_down, gu, o, r.offsets, r.order, r.a_rows, r.sorted_weights, w32)
         ctx.topk, ctx.w_dtype = r.topk, topk_weights.dtype
         return y
@@ -153,7 +153,7 @@ class _MoEFunction(torch.autograd.Function):
         need_x, need_w, need_up, need_down = ctx.needs_input_grad[:4]
         # d act[slot] = w[slot] * (dy[token] @ w_down[e]);  w_down is [E, H, I] = [K][N] per expert
         d_act = grouped_gemm(dy, w_down, offsets, a_rows=a_rows, row_scale=sorted_w, slots=slots, w_nk=False)
-        d_gu = _C.swiglu_bwd(gu, d_act)
+        d_gu = ops.swiglu_bwd(gu, d_act)
         dx = dw_up = dw_down = dwts = None
         if need_x:
             dx_slots = grouped_gemm(d_gu, w_up, offsets, c_rows=order, out_rows=slots, slots=slots, w_nk=False)
@@ -161,10 +161,10 @@ class _MoEFunction(torch.autograd.Function):
         if need_up:
             dw_up = wgrad(d_gu, x, offsets, q_rows=a_rows, slots=slots)
         if need_down:
-            act_s = _C.swiglu_fwd(gu, sorted_w)
+            act_s = ops.swiglu_fwd(gu, sorted_w)
             dw_down = wgrad(dy, act_s, offsets, p_rows=a_rows, slots=slots)
         if need_w:
-            dwts = _C.dot_rows(dy, o, topk).to(ctx.w_dtype)
+            dwts = ops.dot_rows(dy, o, topk).to(ctx.w_dtype)
         return dx, dwts, dw_up, dw_down, None
 
 

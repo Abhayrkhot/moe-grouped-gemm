@@ -7,7 +7,7 @@ from typing import Optional, Union
 
 import torch
 
-from . import _C
+from . import _C, ops
 from . import tune as _tune
 from .tune import autotune, clear_tuning, load_tuning, save_tuning
 
@@ -89,7 +89,7 @@ class Schedule:
 
     def __init__(self, offsets: torch.Tensor, bm: int, slots: int):
         self.bm, self.slots, self.num_experts = bm, slots, offsets.numel() - 1
-        self.table = _C.make_schedule(offsets, bm, slots)
+        self.table = ops.make_schedule(offsets, bm, slots)
 
 
 def make_schedule(offsets: torch.Tensor, bm: int, slots: int) -> Schedule:
@@ -176,7 +176,6 @@ def grouped_gemm(
         schedule = Schedule(offsets, bm, slots)
     elif schedule.bm != bm or schedule.slots < slots or schedule.num_experts != E:
         raise ValueError("schedule was built for a different tile height, expert count or row count")
-    n_out = n // 2 if epilogue == "swiglu" else n
     if _DEBUG:
         _check_offsets(offsets, slots)
         _check_indices("a_rows", a_rows, a.shape[0], slots)
@@ -184,7 +183,9 @@ def grouped_gemm(
             _check_indices("c_rows", c_rows, out.shape[0] if out is not None else out_rows or slots, slots)
     if out is None:
         rows = out_rows if out_rows is not None else slots
-        out = torch.empty(rows, n_out, dtype=a.dtype, device=a.device)
+        return ops.grouped_gemm(
+            a, w, schedule.table, a_rows, c_rows, row_scale, rows, slots, config, w_nk, _EPI[epilogue]
+        )
     _C.grouped_gemm(a, w, schedule.table, out, a_rows, c_rows, row_scale, slots, config, w_nk, _EPI[epilogue])
     return out
 
@@ -224,6 +225,6 @@ def wgrad(
     if config is None:
         config = select_wgrad_config(slots, E, p.shape[1], q.shape[1])
     if out is None:
-        out = torch.empty(E, p.shape[1], q.shape[1], dtype=p.dtype, device=p.device)
+        return ops.wgrad(p, q, offsets, p_rows, q_rows, slots, config)
     _C.wgrad(p, q, offsets, out, p_rows, q_rows, slots, config)
     return out
