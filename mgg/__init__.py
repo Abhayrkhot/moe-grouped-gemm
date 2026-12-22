@@ -100,8 +100,44 @@ def make_schedule(offsets: torch.Tensor, bm: int, slots: int) -> Schedule:
 # Static tile-configuration rules, fitted by bench/fit_heuristic.py to A100-80GB sweeps over five MoE models:
 # round(2 * log2(rows per expert)) -> configuration id. Separate tables because the fused SwiGLU epilogue
 # prefers different tiles. `autotune` / config="tune" replaces the rule with a measurement on the real shapes.
-_RULE_PLAIN: dict[int, int] = {}
-_RULE_SWIGLU: dict[int, int] = {}
+_RULE_PLAIN: dict[int, int] = {
+    4: 6,  # ~4 rows/expert
+    6: 6,
+    7: 6,
+    8: 6,  # ~16
+    10: 6,  # ~32
+    11: 12,  # ~45
+    12: 8,  # ~64
+    14: 8,  # ~128
+    15: 8,
+    16: 8,  # ~256
+    18: 0,  # ~512
+    19: 0,
+    20: 0,  # ~1024
+    22: 0,
+    23: 0,
+    24: 0,
+    26: 0,  # ~8192
+}
+_RULE_SWIGLU: dict[int, int] = {
+    4: 6,
+    6: 6,
+    7: 6,
+    8: 6,
+    10: 6,
+    11: 12,
+    12: 12,
+    14: 8,
+    15: 12,
+    16: 1,
+    18: 1,
+    19: 1,
+    20: 1,
+    22: 1,
+    23: 1,
+    24: 1,
+    26: 1,
+}
 
 
 def _lookup(rule: dict[int, int], avg: float, default: int) -> int:
