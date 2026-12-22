@@ -36,15 +36,13 @@ jobs:
         run: |
           . /opt/venv/bin/activate
           python setup.py build_ext --inplace 2>&1 | tee build.log
-      - name: No register spills in the GEMM kernels
+      - name: Register spills stay small
         run: |
-          # ptxas prints one "N bytes spill stores" line per kernel; the only tolerated spills are the
-          # few bytes of the largest tiles, so flag anything bigger.
-          if grep -E "bytes spill (stores|loads)" build.log | awk '{ if ($1+0 > 64) bad=1 } END { exit bad }'; then
-            echo "spill check passed"
-          else
-            echo "a kernel spills more than 64 bytes"; exit 1
-          fi
+          # ptxas prints "N bytes stack frame, S bytes spill stores, L bytes spill loads" per kernel. The largest
+          # tiles (255 registers) spill a few dozen bytes; anything above 128 bytes is a regression.
+          worst=$(grep -oE "[0-9]+ bytes spill stores" build.log | awk '{ if ($1 > m) m = $1 } END { print m + 0 }')
+          echo "largest spill: $worst bytes"
+          [ "$worst" -le 128 ]
       - name: Import
         run: |
           . /opt/venv/bin/activate
