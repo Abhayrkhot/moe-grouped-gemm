@@ -14,5 +14,5 @@ cd "$SLURM_SUBMIT_DIR"
 source slurm/env.sh
 python setup.py build_ext --inplace > /dev/null
 python -m bench.swiglu_micro | tee results/swiglu_micro.txt
-python -m bench.gemm --dtype fp16 --no-baselines --configs 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 \
+python -m bench.gemm --dtype fp16 --no-baselines --configs 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 \
   --tokens 128,512,2048,8192,32768 --skews 0,1.0 --out results/gemm_sweep2.csv

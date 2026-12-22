@@ -15,7 +15,7 @@ def main():
     ap.add_argument("--H", type=int, default=4096)
     ap.add_argument("--I", default="14336,14344,14080")
     ap.add_argument("--rows", type=int, default=2048, help="rows per expert")
-    ap.add_argument("--configs", default="0,1,2,3,8,10")
+    ap.add_argument("--configs", default="0,1,2,3,8,10,16,17,18,19")
     args = ap.parse_args()
     print(torch.cuda.get_device_name(0))
     for I in map(int, args.I.split(",")):
