@@ -14,9 +14,9 @@ from typing import Optional
 import torch
 
 from . import _C
-from . import grouped_gemm, select_config, config_desc, Schedule
+from . import grouped_gemm, select_config, config_desc, Schedule, wgrad
 
-__all__ = ["Routing", "route", "combine", "moe_forward", "moe_reference"]
+__all__ = ["Routing", "route", "combine", "moe_forward", "moe", "moe_reference"]
 
 
 @dataclass
@@ -98,3 +98,54 @@ def moe_reference(x, topk_ids, topk_weights, w_up, w_down, dtype=torch.float64):
         h = torch.nn.functional.silu(gu[:, :I]) * gu[:, I:]
         y.index_add_(0, tok, (h @ wd[e].T) * wts[tok, k, None])
     return y
+
+
+class _MoEFunction(torch.autograd.Function):
+    """Differentiable MoE block. Forward keeps the up/gate activations and the per-expert outputs for the
+    backward; every gradient GEMM is one grouped launch over all experts."""
+
+    @staticmethod
+    def forward(ctx, x, topk_weights, w_up, w_down, topk_ids):
+        E, two_i, H = w_up.shape
+        r = route(topk_ids, E, topk_weights)
+        slots = r.slots
+        cfg_up = select_config(slots, E, two_i, H)
+        cfg_dn = select_config(slots, E, H, two_i // 2)
+        s_up = Schedule(r.offsets, config_desc(cfg_up)["bm"], slots)
+        s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
+        gu = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, schedule=s_up)
+        act = _C.swiglu_fwd(gu, None)
+        o = grouped_gemm(act, w_down, r.offsets, c_rows=r.order, out_rows=slots, slots=slots, config=cfg_dn, schedule=s_dn)
+        w32 = topk_weights.to(torch.float32).contiguous()
+        y = _C.combine_weighted(o, w32.reshape(-1), r.topk)
+        ctx.save_for_backward(x, w_up, w_down, gu, o, r.offsets, r.order, r.a_rows, r.sorted_weights, w32)
+        ctx.topk, ctx.w_dtype = r.topk, topk_weights.dtype
+        return y
+
+    @staticmethod
+    def backward(ctx, dy):
+        x, w_up, w_down, gu, o, offsets, order, a_rows, sorted_w, w32 = ctx.saved_tensors
+        dy = dy.contiguous()
+        E, two_i, H = w_up.shape
+        slots, topk = order.numel(), ctx.topk
+        need_x, need_w, need_up, need_down = ctx.needs_input_grad[:4]
+        # d act[slot] = w[slot] * (dy[token] @ w_down[e]);  w_down is [E, H, I] = [K][N] per expert
+        d_act = grouped_gemm(dy, w_down, offsets, a_rows=a_rows, row_scale=sorted_w, slots=slots, w_nk=False)
+        d_gu = _C.swiglu_bwd(gu, d_act)
+        dx = dw_up = dw_down = dwts = None
+        if need_x:
+            dx_slots = grouped_gemm(d_gu, w_up, offsets, c_rows=order, out_rows=slots, slots=slots, w_nk=False)
+            dx = combine(dx_slots, topk)
+        if need_up:
+            dw_up = wgrad(d_gu, x, offsets, q_rows=a_rows, slots=slots)
+        if need_down:
+            act_s = _C.swiglu_fwd(gu, sorted_w)
+            dw_down = wgrad(dy, act_s, offsets, p_rows=a_rows, slots=slots)
+        if need_w:
+            dwts = _C.dot_rows(dy, o, topk).to(ctx.w_dtype)
+        return dx, dwts, dw_up, dw_down, None
+
+
+def moe(x, topk_ids, topk_weights, w_up, w_down):
+    """Differentiable `moe_forward`: gradients flow to x, topk_weights, w_up and w_down."""
+    return _MoEFunction.apply(x, topk_weights, w_up, w_down, topk_ids)

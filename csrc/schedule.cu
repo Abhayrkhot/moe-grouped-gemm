@@ -8,15 +8,18 @@ namespace mgg {
 // One block of kMaxExperts threads: thread g owns expert g. An exclusive scan of the
 // per-expert tile counts gives each expert its slice of the table.
 __global__ void __launch_bounds__(kMaxExperts)
-    build_schedule_kernel(const int* __restrict__ offsets, int E, int BM, int max_tiles, TileEntry* __restrict__ table) {
+    build_schedule_kernel(const int* __restrict__ offsets, int E, int BM, int max_tiles, int total_rows,
+                          TileEntry* __restrict__ table) {
   using Scan = cub::BlockScan<int, kMaxExperts>;
   __shared__ typename Scan::TempStorage tmp;
   const int g = threadIdx.x;
   int begin = 0, cnt = 0;
   if (g < E) {
-    begin = offsets[g];
-    cnt = offsets[g + 1] - begin;
-    cnt = cnt > 0 ? cnt : 0;
+    // Offsets outside [0, total_rows] or decreasing are clamped, so a bad routing can only
+    // shrink the work, never address memory outside the token dimension.
+    begin = min(max(offsets[g], 0), total_rows);
+    const int end = min(max(offsets[g + 1], begin), total_rows);
+    cnt = end - begin;
   }
   const int tiles = ceil_div(cnt, BM);
   int first, total;
@@ -31,8 +34,9 @@ __global__ void __launch_bounds__(kMaxExperts)
   }
 }
 
-void build_schedule(const int* offsets, int E, int BM, int max_tiles, TileEntry* table, cudaStream_t stream) {
-  build_schedule_kernel<<<1, kMaxExperts, 0, stream>>>(offsets, E, BM, max_tiles, table);
+void build_schedule(const int* offsets, int E, int BM, int max_tiles, int total_rows, TileEntry* table,
+                    cudaStream_t stream) {
+  build_schedule_kernel<<<1, kMaxExperts, 0, stream>>>(offsets, E, BM, max_tiles, total_rows, table);
 }
 
 }  // namespace mgg

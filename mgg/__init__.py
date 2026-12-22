@@ -7,7 +7,7 @@ import torch
 
 from . import _C
 
-__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info", "config_supported"]
+__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info", "config_supported", "wgrad", "select_wgrad_config", "wgrad_config_desc"]
 
 _EPI = {"plain": 0, "swiglu": 1}
 
@@ -127,4 +127,44 @@ def grouped_gemm(
         rows = out_rows if out_rows is not None else slots
         out = torch.empty(rows, n_out, dtype=a.dtype, device=a.device)
     _C.grouped_gemm(a, w, schedule.table, out, a_rows, c_rows, row_scale, slots, config, w_nk, _EPI[epilogue])
+    return out
+
+
+def wgrad_config_desc(cfg: int) -> dict:
+    keys = ("bm", "bn", "bk", "warps_m", "warps_n", "stages", "group_m")
+    return dict(zip(keys, _C.wgrad_config_desc(cfg)))
+
+
+def select_wgrad_config(slots: int, num_experts: int, r: int, c: int) -> int:
+    for cfg in (0, 3, 4):
+        if _C.wgrad_config_supported(cfg, torch.cuda.current_device()):
+            return cfg
+    raise RuntimeError("no weight-gradient configuration fits this GPU")
+
+
+def wgrad(
+    p: torch.Tensor,
+    q: torch.Tensor,
+    offsets: torch.Tensor,
+    *,
+    p_rows: Optional[torch.Tensor] = None,
+    q_rows: Optional[torch.Tensor] = None,
+    slots: Optional[int] = None,
+    out: Optional[torch.Tensor] = None,
+    config: Optional[int] = None,
+) -> torch.Tensor:
+    """Per-expert weight gradient: out[g] = p[rows of g].T @ q[rows of g], shape [E, R, C].
+
+    Rows `offsets[g]:offsets[g+1]` of the sorted token dimension belong to expert g; `p` ([*, R]) and
+    `q` ([*, C]) are read in that order, or through `p_rows` / `q_rows` (gather). An expert with no
+    rows gets a zero gradient.
+    """
+    E = offsets.numel() - 1
+    if slots is None:
+        slots = (p_rows if p_rows is not None else p).shape[0]
+    if config is None:
+        config = select_wgrad_config(slots, E, p.shape[1], q.shape[1])
+    if out is None:
+        out = torch.empty(E, p.shape[1], q.shape[1], dtype=p.dtype, device=p.device)
+    _C.wgrad(p, q, offsets, out, p_rows, q_rows, slots, config)
     return out

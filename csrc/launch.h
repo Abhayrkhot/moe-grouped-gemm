@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 #include "params.h"
+#include "wgrad_params.h"
 #include "schedule.h"
 
 namespace mgg {
@@ -20,6 +21,12 @@ KernelInfo info_fp16_swiglu(int cfg, bool nt);
 KernelInfo info_bf16_plain(int cfg, bool nt);
 KernelInfo info_bf16_swiglu(int cfg, bool nt);
 
-void build_schedule(const int* offsets, int E, int BM, int max_tiles, TileEntry* table, cudaStream_t stream);
+void build_schedule(const int* offsets, int E, int BM, int max_tiles, int total_rows, TileEntry* table,
+                    cudaStream_t stream);
+
+using WgradLauncher = void (*)(const WgradParams&, int grid, cudaStream_t);
+WgradLauncher get_wgrad_fp16(int cfg);
+WgradLauncher get_wgrad_bf16(int cfg);
+int wgrad_smem_bytes(int cfg);  // identical for both dtypes
 
 }  // namespace mgg

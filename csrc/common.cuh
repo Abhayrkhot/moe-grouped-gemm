@@ -40,6 +40,12 @@ __device__ __forceinline__ void ldmatrix_x4_trans(uint32_t (&r)[4], const void* 
                : "r"(smem_addr(smem)));
 }
 
+__device__ __forceinline__ float warp_reduce_sum(float v) {
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+  return v;
+}
+
 // Element traits: conversions and the m16n8k16 tensor-core instruction.
 //   mma:  d += A (16x16, row-major) * B (16x8, col-major), FP32 accumulate.
 //   Fragment layout (g = lane / 4, t = lane % 4):

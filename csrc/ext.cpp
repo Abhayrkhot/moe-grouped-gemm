@@ -7,6 +7,7 @@
 
 #include "configs.h"
 #include "launch.h"
+#include "wgrad_configs.h"
 
 namespace mgg {
 namespace {
@@ -76,7 +77,7 @@ Tensor make_schedule(const Tensor& offsets, int64_t bm, int64_t total_rows) {
   const int max_tiles = max_tiles_bound(total_rows, static_cast<int>(E), static_cast<int>(bm));
   Tensor table = torch::empty({static_cast<int64_t>(max_tiles) + 1, 4}, offsets.options());
   build_schedule(offsets.data_ptr<int>(), static_cast<int>(E), static_cast<int>(bm), max_tiles,
-                 reinterpret_cast<TileEntry*>(table.data_ptr<int>()), at::cuda::getCurrentCUDAStream());
+                 static_cast<int>(total_rows), reinterpret_cast<TileEntry*>(table.data_ptr<int>()), at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return table;
 }
@@ -154,12 +155,87 @@ std::vector<torch::Tensor> route_permute(const torch::Tensor& topk_ids, int64_t 
                                          const std::optional<torch::Tensor>& weights);
 torch::Tensor combine(const torch::Tensor& out, int64_t topk);
 
+torch::Tensor swiglu_fwd(const torch::Tensor& gu, const std::optional<torch::Tensor>& scale);
+torch::Tensor swiglu_bwd(const torch::Tensor& gu, const torch::Tensor& d_act);
+torch::Tensor dot_rows(const torch::Tensor& dy, const torch::Tensor& o, int64_t topk);
+torch::Tensor combine_weighted(const torch::Tensor& o, const torch::Tensor& w, int64_t topk);
+
+int64_t num_wgrad_configs() { return kNumWgradConfigs; }
+std::vector<int64_t> wgrad_config_desc(int64_t cfg) {
+  TORCH_CHECK(cfg >= 0 && cfg < kNumWgradConfigs, "wgrad config id out of range");
+  const auto& c = kWgradConfigs[cfg];
+  return {c.bm, c.bn, c.bk, c.warps_m, c.warps_n, c.stages, c.group_m};
+}
+bool wgrad_config_supported(int64_t cfg, int64_t device) {
+  TORCH_CHECK(cfg >= 0 && cfg < kNumWgradConfigs, "wgrad config id out of range");
+  const c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(device));
+  int dev = 0, optin = 0;
+  C10_CUDA_CHECK(cudaGetDevice(&dev));
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+  return wgrad_smem_bytes(static_cast<int>(cfg)) <= optin;
+}
+
+// dW[g] = P[rows of g]^T Q[rows of g]  (see wgrad.cuh). P [rows, R] and Q [rows, C], each optionally gathered
+// through p_rows / q_rows; out [E, R, C].
+void wgrad(const Tensor& P, const Tensor& Q, const Tensor& offsets, Tensor& out, std::optional<Tensor> p_rows,
+           std::optional<Tensor> q_rows, int64_t slots, int64_t cfg) {
+  check_cuda(P, "P");
+  check_cuda(Q, "Q");
+  check_cuda(offsets, "offsets");
+  check_cuda(out, "out");
+  TORCH_CHECK(P.scalar_type() == torch::kHalf || P.scalar_type() == torch::kBFloat16, "P must be fp16/bf16");
+  TORCH_CHECK(Q.scalar_type() == P.scalar_type() && out.scalar_type() == P.scalar_type(), "dtype mismatch");
+  TORCH_CHECK(offsets.scalar_type() == torch::kInt32 && offsets.dim() == 1, "offsets must be int32 [E+1]");
+  TORCH_CHECK(P.device() == Q.device() && P.device() == offsets.device() && P.device() == out.device(),
+              "all tensors must be on one device");
+  TORCH_CHECK(P.dim() == 2 && Q.dim() == 2 && out.dim() == 3, "P [slots,R], Q [rows,C], out [E,R,C]");
+  const int64_t E = offsets.size(0) - 1, R = P.size(1), C = Q.size(1);
+  TORCH_CHECK(E >= 1 && out.size(0) == E && out.size(1) == R && out.size(2) == C, "out must be [E, R, C]");
+  TORCH_CHECK(R % 8 == 0 && C % 8 == 0, "R and C must be multiples of 8");
+  TORCH_CHECK(cfg >= 0 && cfg < kNumWgradConfigs, "wgrad config id out of range");
+  TORCH_CHECK(slots >= 0, "slots must be non-negative");
+  check_idx(p_rows, "p_rows", slots, P);
+  check_idx(q_rows, "q_rows", slots, P);
+  if (!p_rows) TORCH_CHECK(P.size(0) >= slots, "P has fewer rows than slots");
+  if (!q_rows) TORCH_CHECK(Q.size(0) >= slots, "Q has fewer rows than slots");
+  TORCH_CHECK(out.numel() < (1LL << 40) && slots < (1LL << 31), "tensor too large");
+  const c10::cuda::CUDAGuard guard(P.device());
+  TORCH_CHECK(wgrad_config_supported(cfg, P.get_device()), "wgrad config ", cfg, " needs more shared memory than this GPU offers");
+  const auto& cd = kWgradConfigs[cfg];
+  WgradParams p{};
+  p.P = P.data_ptr();
+  p.Q = Q.data_ptr();
+  p.dW = out.data_ptr();
+  p.offsets = offsets.data_ptr<int>();
+  p.p_rows = p_rows ? p_rows->data_ptr<int>() : nullptr;
+  p.q_rows = q_rows ? q_rows->data_ptr<int>() : nullptr;
+  p.E = static_cast<int>(E);
+  p.R = static_cast<int>(R);
+  p.C = static_cast<int>(C);
+  p.slots = static_cast<int>(slots);
+  p.tiles_m = static_cast<int>((R + cd.bm - 1) / cd.bm);
+  p.tiles_n = static_cast<int>((C + cd.bn - 1) / cd.bn);
+  const int64_t grid = E * p.tiles_m * p.tiles_n;
+  TORCH_CHECK(grid < (1LL << 31), "grid too large");
+  auto launcher = P.scalar_type() == torch::kHalf ? get_wgrad_fp16(static_cast<int>(cfg)) : get_wgrad_bf16(static_cast<int>(cfg));
+  launcher(p, static_cast<int>(grid), at::cuda::getCurrentCUDAStream());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 }  // namespace mgg
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("grouped_gemm", &mgg::grouped_gemm);
   m.def("route_permute", &mgg::route_permute, py::arg("topk_ids"), py::arg("num_experts"), py::arg("weights") = py::none());
   m.def("combine", &mgg::combine);
+  m.def("swiglu_fwd", &mgg::swiglu_fwd, py::arg("gu"), py::arg("scale") = py::none());
+  m.def("swiglu_bwd", &mgg::swiglu_bwd);
+  m.def("dot_rows", &mgg::dot_rows);
+  m.def("combine_weighted", &mgg::combine_weighted);
+  m.def("wgrad", &mgg::wgrad);
+  m.def("num_wgrad_configs", &mgg::num_wgrad_configs);
+  m.def("wgrad_config_desc", &mgg::wgrad_config_desc);
+  m.def("wgrad_config_supported", &mgg::wgrad_config_supported);
   m.def("make_schedule", &mgg::make_schedule);
   m.def("config_desc", &mgg::config_desc);
   m.def("config_supported", &mgg::config_supported);
