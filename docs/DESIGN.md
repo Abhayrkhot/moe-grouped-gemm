@@ -79,11 +79,12 @@ times every supported configuration once on the real data and caches the winner 
 
 ### Partial tiles
 
-An expert with 70 rows in a 128-row configuration leaves the second warp row of the block with nothing to compute.
-Those warps still issue their share of the slab loads and the barriers (the B tile is shared), but a warp-uniform
-branch sends them down a second instantiation of the main loop that has no fragment loads and no MMAs. Guarding
-each load and MMA with a runtime flag instead cost about 20% of the full-tile speed, because the compiler could
-no longer schedule the loads and MMAs as one straight-line block; two loop instantiations cost nothing on full tiles.
+An expert with 70 rows in a 128-row configuration leaves half of the block's MMA work on zero-filled rows. Skipping
+the MMAs of the idle warp rows is tempting and was tried, but it needs the warps of one block to take different
+paths around the slab barriers, which CUDA does not allow (`compute-sanitizer --tool synccheck` flags it), and
+guarding every fragment load and MMA with a runtime flag instead cost about 20% of the full-tile speed because the
+compiler could no longer schedule them as one straight-line block. The kernel therefore pays for the padding, and
+the tile-configuration rule weighs it: small tiles (`BM` of 16 to 64) for experts with few rows.
 
 ## Routing
 
