@@ -70,10 +70,15 @@ def moe_forward(
     *,
     config_up: Optional[int] = None,
     config_down: Optional[int] = None,
+    fuse_swiglu: bool = True,
 ) -> torch.Tensor:
     """y[t] = sum_k topk_weights[t, k] * down_e(silu(gate_e x[t]) * up_e x[t]),  e = topk_ids[t, k].
 
     x [T, H]; w_up [E, 2I, H] (gate rows first, then up rows); w_down [E, H, I].
+
+    fuse_swiglu  apply SwiGLU in the up GEMM's epilogue (default): no [slots, 2I] intermediate and no activation
+                 pass. Measured on an A100 it is 1-3% faster at decode sizes and up to 9% slower at large prefill
+                 batches (where the extra epilogue work is not hidden); pass False there if the memory allows.
     """
     T, H = x.shape
     E, two_i, h2 = w_up.shape
@@ -82,11 +87,19 @@ def moe_forward(
         raise ValueError(f"shape mismatch: x {tuple(x.shape)}, w_up {tuple(w_up.shape)}, w_down {tuple(w_down.shape)}")
     r = route(topk_ids, E, topk_weights)
     slots = r.slots
-    cfg_up = config_up if config_up is not None else select_config(slots, E, two_i, H, "swiglu")
+    cfg_up = (
+        config_up if config_up is not None else select_config(slots, E, two_i, H, "swiglu" if fuse_swiglu else "plain")
+    )
     cfg_dn = config_down if config_down is not None else select_config(slots, E, H, I)
     s_up = Schedule(r.offsets, config_desc(cfg_up)["bm"], slots)
     s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
-    h = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, epilogue="swiglu", schedule=s_up)
+    if fuse_swiglu:
+        h = grouped_gemm(
+            x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, epilogue="swiglu", schedule=s_up
+        )
+    else:
+        gu = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, schedule=s_up)
+        h = ops.swiglu_fwd(gu, None)
     out = grouped_gemm(
         h,
         w_down,

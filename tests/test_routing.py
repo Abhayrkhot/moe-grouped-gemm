@@ -111,3 +111,18 @@ def test_bad_expert_ids_are_clamped_and_reported_in_debug_mode():
             moe.route(ids, 8)
     finally:
         mgg.set_debug(False)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_unfused_swiglu_path_matches_fused(dtype):
+    torch.manual_seed(3)
+    T, E, topk, H, I = 300, 16, 4, 128, 96
+    x = (torch.randn(T, H, device="cuda") * 0.5).to(dtype)
+    wu = (torch.randn(E, 2 * I, H, device="cuda") * 0.05).to(dtype)
+    wd = (torch.randn(E, H, I, device="cuda") * 0.05).to(dtype)
+    ids = make_ids(T, topk, E, 1.0)
+    wt = torch.softmax(torch.randn(T, topk, device="cuda"), dim=-1)
+    ref = moe.moe_reference(x, ids, wt, wu, wd)
+    for fused in (True, False):
+        y = moe.moe_forward(x, ids, wt, wu, wd, fuse_swiglu=fused)
+        assert (y.double() - ref).abs().max().item() <= ref.abs().max().item() * 2.0**-7
