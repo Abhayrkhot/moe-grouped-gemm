@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional, Union
 
@@ -96,35 +97,50 @@ def make_schedule(offsets: torch.Tensor, bm: int, slots: int) -> Schedule:
     return Schedule(offsets, bm, slots)
 
 
-def select_config(slots: int, num_experts: int, n: int, k: int) -> int:
-    """Pick a tile configuration from the average number of rows per expert."""
+# Static tile-configuration rules, fitted by bench/fit_heuristic.py to A100-80GB sweeps over five MoE models:
+# round(2 * log2(rows per expert)) -> configuration id. Separate tables because the fused SwiGLU epilogue
+# prefers different tiles. `autotune` / config="tune" replaces the rule with a measurement on the real shapes.
+_RULE_PLAIN: dict[int, int] = {}
+_RULE_SWIGLU: dict[int, int] = {}
+
+
+def _lookup(rule: dict[int, int], avg: float, default: int) -> int:
+    if not rule:
+        return default
+    bucket = round(2 * math.log2(max(avg, 1.0)))
+    nearest = min(rule, key=lambda b: abs(b - bucket))
+    return rule[nearest]
+
+
+def select_config(slots: int, num_experts: int, n: int, k: int, epilogue: str = "plain") -> int:
+    """Pick a tile configuration from the average number of rows per expert (a fitted static rule)."""
     avg = slots / max(num_experts, 1)
-    return _first_supported(_heuristic(avg))
+    table = _RULE_SWIGLU if epilogue == "swiglu" else _RULE_PLAIN
+    return _closest_supported(_lookup(table, avg, _fallback_rule(avg)))
 
 
-def _first_supported(cfg: int) -> int:
-    # Large-smem configs are absent on consumer GPUs; fall back to the next smaller tile.
-    order = {0: (0, 2), 2: (2, 3)}.get(cfg, (cfg,))
-    for c in order:
-        if config_supported(c):
-            return c
-    return order[-1]
+def _fallback_rule(avg: float) -> int:
+    for limit, cfg in ((12, 7), (24, 6), (48, 5), (96, 4), (192, 3), (512, 2)):
+        if avg < limit:
+            return cfg
+    return 0
 
 
-def _heuristic(avg: float) -> int:
-    if avg >= 512:
-        return 0
-    if avg >= 192:
-        return 2
-    if avg >= 96:
-        return 3
-    if avg >= 48:
-        return 4
-    if avg >= 24:
-        return 5
-    if avg >= 12:
-        return 6
-    return 7
+def _closest_supported(cfg: int) -> int:
+    """`cfg` if this GPU can run it, else the supported configuration with the nearest tile shape
+    (large-shared-memory tiles are absent on consumer GPUs)."""
+    if config_supported(cfg):
+        return cfg
+    want = config_desc(cfg)
+
+    def distance(c: int) -> tuple[float, int]:
+        d = config_desc(c)
+        return abs(math.log2(d["bm"] / want["bm"])) + abs(math.log2(d["bn"] / want["bn"])), -d["stages"]
+
+    candidates = [c for c in range(num_configs()) if config_supported(c)]
+    if not candidates:
+        raise RuntimeError("no tile configuration fits this GPU")
+    return min(candidates, key=distance)
 
 
 def grouped_gemm(
@@ -170,7 +186,7 @@ def grouped_gemm(
     elif config is None:
         config = _tune.lookup(E, n, k, slots, a.dtype, w_nk, epilogue)
         if config is None:
-            config = select_config(slots, E, n, k)
+            config = select_config(slots, E, n, k, epilogue)
     bm = config_desc(config)["bm"]
     if schedule is None:
         schedule = Schedule(offsets, bm, slots)

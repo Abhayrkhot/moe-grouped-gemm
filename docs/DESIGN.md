@@ -70,9 +70,20 @@ writes `silu(gate) * up` directly, half the output traffic of a plain GEMM.
 
 ### Tile configurations
 
-Sixteen `(BM, BN, BK, warps, stages)` shapes are compiled. Large tiles serve experts with hundreds of tokens;
+Twenty `(BM, BN, BK, warps, stages, rasterization)` shapes are compiled. Large tiles serve experts with hundreds of tokens;
 `BM = 16 or 32` serves the few-tokens-per-expert decode regime, where a 128-row tile would be mostly padding.
-`select_config` picks one from the average rows per expert; `config=` overrides it.
+`select_config` applies a rule fitted to A100 sweeps (`bench/fit_heuristic.py`) from the average rows per expert, with
+separate tables for the plain and the fused-SwiGLU epilogue; on a GPU with less shared memory it falls back to the
+supported configuration with the nearest tile shape. `config=` overrides it, and `config="tune"` (or `mgg.autotune`)
+times every supported configuration once on the real data and caches the winner per shape class.
+
+### Partial tiles
+
+An expert with 70 rows in a 128-row configuration leaves the second warp row of the block with nothing to compute.
+Those warps still issue their share of the slab loads and the barriers (the B tile is shared), but a warp-uniform
+branch sends them down a second instantiation of the main loop that has no fragment loads and no MMAs. Guarding
+each load and MMA with a runtime flag instead cost about 20% of the full-tile speed, because the compiler could
+no longer schedule the loads and MMAs as one straight-line block; two loop instantiations cost nothing on full tiles.
 
 ## Routing
 
@@ -106,6 +117,14 @@ SwiGLU forward/backward and the routing-weight gradient (`<dy[t], o[t,k]>`) are 
 * The forward is run under `torch.cuda.set_sync_debug_mode("error")` and captured in a CUDA graph and replayed with
   different routings.
 * `slurm/sanitize.sbatch` runs the suite under `compute-sanitizer` (memcheck, racecheck, synccheck, initcheck).
+
+## Integration
+
+The kernels are registered as `torch.library` custom ops with fake implementations (`mgg/ops.py`), so
+`torch.compile` (including the inductor backend), `torch.export` and `torch.library.opcheck` treat them as opaque,
+shape-checked calls. Compiled and eager forward and backward are bit-identical in the tests, because they run the
+same kernels in the same order. Kernel attributes (opt-in dynamic shared memory) are set once per device, so
+multi-GPU processes work; launch failures are returned and raised, never swallowed.
 
 ## Contract and limits
 

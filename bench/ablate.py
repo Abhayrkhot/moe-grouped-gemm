@@ -18,7 +18,7 @@ def variants(x, ids, wts, w_up, w_down):
     def run(gather_fused=True, swiglu_fused=True, scatter_fused=True):
         r = moe.route(ids, E, wts)
         slots = r.slots
-        cfg_up = mgg.select_config(slots, E, two_i, H)
+        cfg_up = mgg.select_config(slots, E, two_i, H, "swiglu" if swiglu_fused else "plain")
         cfg_dn = mgg.select_config(slots, E, H, I)
         s_up = mgg.Schedule(r.offsets, mgg.config_desc(cfg_up)["bm"], slots)
         s_dn = (

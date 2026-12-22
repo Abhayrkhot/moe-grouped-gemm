@@ -82,7 +82,7 @@ def moe_forward(
         raise ValueError(f"shape mismatch: x {tuple(x.shape)}, w_up {tuple(w_up.shape)}, w_down {tuple(w_down.shape)}")
     r = route(topk_ids, E, topk_weights)
     slots = r.slots
-    cfg_up = config_up if config_up is not None else select_config(slots, E, two_i, H)
+    cfg_up = config_up if config_up is not None else select_config(slots, E, two_i, H, "swiglu")
     cfg_dn = config_down if config_down is not None else select_config(slots, E, H, I)
     s_up = Schedule(r.offsets, config_desc(cfg_up)["bm"], slots)
     s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
