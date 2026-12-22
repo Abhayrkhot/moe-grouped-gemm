@@ -6,10 +6,12 @@
 #   scripts/box.sh pytest -k swiglu -x
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -f scripts/local.env ] && source scripts/local.env
+BOX=${MGG_BOX:-box}
 REMOTE=Projects/moe-grouped-gemm
 tar czf - --exclude=.git --exclude='*.so' --exclude=build --exclude=__pycache__ --exclude=results . \
-  | ssh box "mkdir -p $REMOTE && tar xzf - -C $REMOTE"
+  | ssh "$BOX" "mkdir -p $REMOTE && tar xzf - -C $REMOTE"
 CMD=${*:-pytest tests -q -x}
-ssh box "cd $REMOTE && docker run --rm --gpus all -e TORCH_CUDA_ARCH_LIST=8.6 -e MAX_JOBS=10 \
+ssh "$BOX" "cd $REMOTE && docker run --rm --gpus all -e TORCH_CUDA_ARCH_LIST=8.6 -e MAX_JOBS=10 \
   -v \$PWD:/work -v mgg-cache:/root/.cache mggdev:cu128 bash -c \
   'python setup.py build_ext --inplace 2>&1 | grep -E \"error|Error|warning: .*spill|registers|spill\" | sort | uniq -c | sort -rn | head -30; $CMD'"

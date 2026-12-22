@@ -4,3 +4,6 @@ build/
 __pycache__/
 .pytest_cache/
 results/build.log
+scripts/local.env
+slurm/local.sh
+sass_*.txt

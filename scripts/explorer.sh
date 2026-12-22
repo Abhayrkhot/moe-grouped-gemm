@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Sync the tree to Explorer scratch (one tar-over-ssh connection; the login node is often overloaded)
-# and run a command there. Example: scripts/explorer.sh 'sbatch slurm/build.sbatch'
+# Sync the tree to an HPC scratch directory (one tar-over-ssh connection; shared login nodes are often
+# overloaded) and run a command there. Example: scripts/explorer.sh 'sbatch slurm/build.sbatch'
+# Settings come from scripts/local.env (not tracked): MGG_SSH_KEY, MGG_HPC_HOST, MGG_HPC_DIR.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-KEY=${MGG_SSH_KEY:-$HOME/.ssh/khot.ab-20261117T235841Z}
-HOST=khot.ab@login.explorer.northeastern.edu
-DIR=/scratch/khot.ab/mgg/moe-grouped-gemm
+[ -f scripts/local.env ] && source scripts/local.env
+: "${MGG_HPC_HOST:?set MGG_HPC_HOST in scripts/local.env}" "${MGG_HPC_DIR:?set MGG_HPC_DIR in scripts/local.env}"
+SSH=(ssh -o BatchMode=yes)
+[ -n "${MGG_SSH_KEY:-}" ] && SSH+=(-i "$MGG_SSH_KEY")
+LOGS=$(dirname "$MGG_HPC_DIR")/logs
 tar czf - --exclude=.git --exclude='*.so' --exclude=build --exclude=__pycache__ --exclude=results/build.log . \
-  | ssh -i "$KEY" -o BatchMode=yes "$HOST" "mkdir -p $DIR /scratch/khot.ab/mgg/logs && tar xzf - -C $DIR 2>/dev/null; cd $DIR && ${*:-true}"
+  | "${SSH[@]}" "$MGG_HPC_HOST" "mkdir -p $MGG_HPC_DIR $LOGS && tar xzf - -C $MGG_HPC_DIR 2>/dev/null; cd $MGG_HPC_DIR && ${*:-true}"
