@@ -123,6 +123,10 @@ __global__ void __launch_bounds__(Cfg::THREADS) grouped_gemm_kernel(const GemmPa
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
   const int wm = warp / Cfg::WARPS_N, wn = warp % Cfg::WARPS_N;
   const int k_tiles = ceil_div(K, BK);
+  // A warp row that lies entirely below the last valid row of a partial tile has no output to produce. It still
+  // takes part in the slab loads and barriers (the B tile is shared) but skips its fragment loads and MMAs, so a
+  // 70-row tile in a 128-row configuration costs about as much tensor work as a 70-row tile in a 64-row one.
+  const bool warp_active = wm * WM < rows;
 
   // ---- global -> shared slab loads. Each thread owns one 16-byte column chunk and every
   // (THREADS / chunks-per-row)-th row, so its source addresses advance by constants.
@@ -203,7 +207,8 @@ __global__ void __launch_bounds__(Cfg::THREADS) grouped_gemm_kernel(const GemmPa
   uint32_t af[2][MT][4], bf[2][NT][2];
   cp_async_wait<STAGES - 2>();
   __syncthreads();
-  load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(0), stage_b(0), 0, a_row, a_col, b_row, b_col);
+  if (warp_active)
+    load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(0), stage_b(0), 0, a_row, a_col, b_row, b_col);
   for (int kt = 0; kt < k_tiles; ++kt) {
     const int st = kt % STAGES;
 #pragma unroll
@@ -214,19 +219,21 @@ __global__ void __launch_bounds__(Cfg::THREADS) grouped_gemm_kernel(const GemmPa
         cp_async_wait<STAGES - 2>();
         __syncthreads();
       }
-      if (s + 1 < KSTEPS) {
-        load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[(s + 1) % 2], bf[(s + 1) % 2], stage_a(st), stage_b(st), (s + 1) * 16,
-                                               a_row, a_col, b_row, b_col);
-      } else if (kt + 1 < k_tiles) {
-        const int nst = (kt + 1) % STAGES;
-        load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(nst), stage_b(nst), 0, a_row, a_col, b_row, b_col);
+      if (warp_active) {
+        if (s + 1 < KSTEPS) {
+          load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[(s + 1) % 2], bf[(s + 1) % 2], stage_a(st), stage_b(st),
+                                                 (s + 1) * 16, a_row, a_col, b_row, b_col);
+        } else if (kt + 1 < k_tiles) {
+          const int nst = (kt + 1) % STAGES;
+          load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(nst), stage_b(nst), 0, a_row, a_col, b_row, b_col);
+        }
       }
       if (s == 0) {
         const int next = kt + STAGES - 1;
         if (next < k_tiles) load_slab(next % STAGES, next);
         cp_async_commit();
       }
-      mma_step<T, Cfg>(acc, af[s % 2], bf[s % 2]);
+      if (warp_active) mma_step<T, Cfg>(acc, af[s % 2], bf[s % 2]);
     }
   }
   cp_async_wait<0>();
