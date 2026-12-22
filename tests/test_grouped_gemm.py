@@ -7,7 +7,7 @@ import mgg
 from _ref import assert_close, make_routing, ref_grouped, torch_grouped
 
 DTYPES = [torch.float16, torch.bfloat16]
-CONFIGS = list(range(mgg.num_configs()))
+CONFIGS = [c for c in range(mgg.num_configs()) if not torch.cuda.is_available() or mgg.config_supported(c)]
 
 
 def rand(*shape, dtype, scale=1.0):

@@ -32,7 +32,21 @@ Launcher pick(torch::ScalarType dt, int epi, int cfg, bool nt) {
   return half ? get_fp16_swiglu(cfg, nt) : get_bf16_swiglu(cfg, nt);
 }
 
+bool config_supported_on_current_device(int cfg) {
+  int dev = 0, optin = 0;
+  C10_CUDA_CHECK(cudaGetDevice(&dev));
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+  // Both layouts of a config use the same shared memory.
+  return info_fp16_plain(cfg, true).smem_bytes <= optin;
+}
+
 }  // namespace
+
+bool config_supported(int64_t cfg, int64_t device) {
+  TORCH_CHECK(cfg >= 0 && cfg < kNumConfigs, "config id out of range");
+  const c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(device));
+  return config_supported_on_current_device(static_cast<int>(cfg));
+}
 
 std::vector<int64_t> config_desc(int64_t cfg) {
   TORCH_CHECK(cfg >= 0 && cfg < kNumConfigs, "config id out of range");
@@ -114,6 +128,8 @@ void grouped_gemm(const Tensor& a, const Tensor& w, const Tensor& sched, Tensor&
   if (slots == 0) return;
 
   const c10::cuda::CUDAGuard guard(a.device());
+  TORCH_CHECK(config_supported_on_current_device(static_cast<int>(cfg)), "config ", cfg,
+              " needs more shared memory than this GPU offers per block; see mgg.config_supported()");
   GemmParams p{};
   p.A = a.data_ptr();
   p.W = w.data_ptr();
@@ -140,6 +156,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("grouped_gemm", &mgg::grouped_gemm);
   m.def("make_schedule", &mgg::make_schedule);
   m.def("config_desc", &mgg::config_desc);
+  m.def("config_supported", &mgg::config_supported);
   m.def("num_configs", &mgg::num_configs);
   m.def("kernel_info", &mgg::kernel_info);
 }

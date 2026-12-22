@@ -13,7 +13,7 @@ import sys
 import torch
 
 import mgg
-from bench.common import MODELS, bench, gpu_name, offsets_from, routing_counts, tflops, write_csv
+from bench.common import MODELS, bench, gpu_name, offsets_from, roofline_tflops, routing_counts, tflops, write_csv
 
 
 def loop_mm(a, w, counts):
@@ -51,8 +51,10 @@ def main():
                     if E * N * K * 2 > 40e9:
                         continue
                     torch.manual_seed(0)
-                    a = (torch.randn(slots, K, device="cuda") * 0.1).to(dtype)
-                    w = (torch.randn(E, N, K, device="cuda") * 0.05).to(dtype)
+                    a = torch.randn(slots, K, device="cuda", dtype=dtype) * 0.1
+                    w = torch.empty(E, N, K, device="cuda", dtype=dtype)
+                    for g in range(E):  # one expert at a time: no FP32 copy of all the weights
+                        w[g].normal_(0, 0.05)
                     flops = 2.0 * slots * N * K
                     row = dict(model=name, tokens=tokens, skew=skew, gemm=gemm, E=E, N=N, K=K, slots=slots,
                                max_count=max(counts), dtype=args.dtype)
@@ -78,15 +80,18 @@ def main():
                         if best is None or ms < best[1]:
                             best = (cfg, ms)
                     row["mgg_cfg"], row["mgg_ms"] = best
+                    row["roofline_tflops"] = roofline_tflops(counts, N, K)
                     row["mgg_tflops"] = tflops(flops, best[1])
                     row["vs_loop"] = row["loop_ms"] / best[1]
                     row["vs_dense"] = row["mgg_tflops"] / row["dense_tflops"]
+                    row["vs_roofline"] = row["mgg_tflops"] / row["roofline_tflops"]
                     rows.append(row)
                     print(f"{name:18s} T={tokens:6d} skew={skew:3.1f} {gemm:4s} slots={slots:6d} "
                           f"loop {row['loop_tflops']:6.1f}  mgg {row['mgg_tflops']:6.1f}  dense {row['dense_tflops']:6.1f} TFLOP/s "
-                          f"| x{row['vs_loop']:.2f} vs loop, {row['vs_dense']*100:.0f}% of dense (cfg {best[0]})", flush=True)
+                          f"gmm {row.get('gmm_tflops', float('nan')):6.1f} | x{row['vs_loop']:.2f} vs loop, {row['vs_dense']*100:.0f}% of dense, "
+                          f"{row['vs_roofline']*100:.0f}% of roofline (cfg {best[0]})", flush=True)
+                    write_csv(args.out, rows)
                     del a, w
-    write_csv(args.out, rows)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import torch
 
 from . import _C
 
-__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info"]
+__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info", "config_supported"]
 
 _EPI = {"plain": 0, "swiglu": 1}
 
@@ -19,6 +19,11 @@ def num_configs() -> int:
 def config_desc(cfg: int) -> dict:
     keys = ("bm", "bn", "bk", "warps_m", "warps_n", "stages", "group_m")
     return dict(zip(keys, _C.config_desc(cfg)))
+
+
+def config_supported(cfg: int, device: Optional[int] = None) -> bool:
+    """False when the tile configuration needs more shared memory than the GPU allows per block."""
+    return _C.config_supported(cfg, torch.cuda.current_device() if device is None else device)
 
 
 def kernel_info(dtype: torch.dtype, cfg: int, *, epilogue: str = "plain", w_nk: bool = True) -> dict:
@@ -46,6 +51,19 @@ def make_schedule(offsets: torch.Tensor, bm: int, slots: int) -> Schedule:
 def select_config(slots: int, num_experts: int, n: int, k: int) -> int:
     """Pick a tile configuration from the average number of rows per expert."""
     avg = slots / max(num_experts, 1)
+    return _first_supported(_heuristic(avg))
+
+
+def _first_supported(cfg: int) -> int:
+    # Large-smem configs are absent on consumer GPUs; fall back to the next smaller tile.
+    order = {0: (0, 2), 2: (2, 3)}.get(cfg, (cfg,))
+    for c in order:
+        if config_supported(c):
+            return c
+    return order[-1]
+
+
+def _heuristic(avg: float) -> int:
     if avg >= 512:
         return 0
     if avg >= 192:

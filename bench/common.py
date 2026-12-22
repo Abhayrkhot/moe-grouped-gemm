@@ -86,8 +86,19 @@ def git_rev() -> str:
 
 
 def write_csv(path: str, rows: list[dict]):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    keys = list(dict.fromkeys(k for r in rows for k in r))
     with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
         w.writerows(rows)
+
+
+def roofline_tflops(counts, N, K, elem_bytes=2, peak_tflops=312.0, hbm_gbs=2039.0) -> float:
+    """Attainable TFLOP/s of the grouped GEMM on an A100: min(compute peak, bandwidth bound).
+    Bytes moved at the minimum: the weights of every expert that has tokens, A once, C once."""
+    slots = sum(counts)
+    active = sum(1 for c in counts if c)
+    byts = elem_bytes * (active * N * K + slots * K + slots * N)
+    t = max(2.0 * slots * N * K / (peak_tflops * 1e12), byts / (hbm_gbs * 1e9))
+    return 2.0 * slots * N * K / t / 1e12
