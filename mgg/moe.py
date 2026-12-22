@@ -16,6 +16,13 @@ import torch
 
 from . import _C, Schedule, config_desc, grouped_gemm, select_config, wgrad
 
+
+def _is_debug() -> bool:
+    from . import _DEBUG  # read at call time: set_debug() rebinds it
+
+    return _DEBUG
+
+
 __all__ = ["Routing", "route", "combine", "moe_forward", "moe", "moe_reference"]
 
 
@@ -39,6 +46,10 @@ def route(topk_ids: torch.Tensor, num_experts: int, weights: Optional[torch.Tens
     if topk_ids.dtype != torch.int32:
         topk_ids = topk_ids.to(torch.int32)
     topk_ids = topk_ids.contiguous()
+    if _is_debug() and topk_ids.numel():
+        lo, hi = int(topk_ids.min()), int(topk_ids.max())
+        if lo < 0 or hi >= num_experts:
+            raise IndexError(f"topk_ids holds values in [{lo}, {hi}] but must lie in [0, {num_experts})")
     if weights is not None:
         weights = weights.to(torch.float32).contiguous()
     offsets, order, a_rows, sw = _C.route_permute(topk_ids, num_experts, weights)

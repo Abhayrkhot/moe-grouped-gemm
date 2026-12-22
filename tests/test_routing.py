@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+import mgg
 from mgg import moe
 
 
@@ -97,3 +98,16 @@ def test_forward_has_no_host_sync_and_graph_capturable():
         g.replay()
         ref = moe.moe_reference(x, new_ids, s_wts, w_up, w_down)
         assert (y.double() - ref).abs().max().item() <= ref.abs().max().item() * 2.0**-7
+
+
+def test_bad_expert_ids_are_clamped_and_reported_in_debug_mode():
+    ids = torch.tensor([[0, 5], [3, 99], [-2, 1]], dtype=torch.int32, device="cuda")
+    r = moe.route(ids, 8)  # out-of-range ids must not fault; they land in the nearest valid expert
+    torch.cuda.synchronize()
+    assert r.offsets[-1].item() == ids.numel()
+    mgg.set_debug(True)
+    try:
+        with pytest.raises(IndexError):
+            moe.route(ids, 8)
+    finally:
+        mgg.set_debug(False)

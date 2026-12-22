@@ -146,9 +146,9 @@ void grouped_gemm(const Tensor& a, const Tensor& w, const Tensor& sched, Tensor&
   p.w_stride = N * K;
   const int64_t grid = max_tiles * p.tiles_n;
   TORCH_CHECK(grid < (1LL << 31), "grid too large");
-  pick(a.scalar_type(), static_cast<int>(epi), static_cast<int>(cfg), w_nk)(p, static_cast<int>(grid),
-                                                                           at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  const cudaError_t err = pick(a.scalar_type(), static_cast<int>(epi), static_cast<int>(cfg),
+                               w_nk)(p, static_cast<int>(grid), at::cuda::getCurrentCUDAStream());
+  TORCH_CHECK(err == cudaSuccess, "grouped_gemm launch failed: ", cudaGetErrorString(err));
 }
 
 std::vector<torch::Tensor> route_permute(const torch::Tensor& topk_ids, int64_t num_experts,
@@ -218,8 +218,8 @@ void wgrad(const Tensor& P, const Tensor& Q, const Tensor& offsets, Tensor& out,
   const int64_t grid = E * p.tiles_m * p.tiles_n;
   TORCH_CHECK(grid < (1LL << 31), "grid too large");
   auto launcher = P.scalar_type() == torch::kHalf ? get_wgrad_fp16(static_cast<int>(cfg)) : get_wgrad_bf16(static_cast<int>(cfg));
-  launcher(p, static_cast<int>(grid), at::cuda::getCurrentCUDAStream());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  const cudaError_t err = launcher(p, static_cast<int>(grid), at::cuda::getCurrentCUDAStream());
+  TORCH_CHECK(err == cudaSuccess, "wgrad launch failed: ", cudaGetErrorString(err));
 }
 
 bool cublas_grouped_available();

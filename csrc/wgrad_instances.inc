@@ -1,6 +1,8 @@
 // Included by wgrad_fp16.cu / wgrad_bf16.cu; expects MGG_T and MGG_WGET.
 #include <cuda_runtime.h>
 
+#include <mutex>
+
 #include "launch.h"
 #include "wgrad.cuh"
 #include "wgrad_configs.h"
@@ -9,11 +11,21 @@ namespace mgg {
 namespace {
 
 template <typename Cfg>
-void launch_wgrad(const WgradParams& p, int grid, cudaStream_t stream) {
-  static const cudaError_t attr = cudaFuncSetAttribute(wgrad_kernel<MGG_T, Cfg>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                                       Cfg::SMEM_BYTES);
-  if (attr != cudaSuccess) return;  // surfaced by the caller's cudaGetLastError
+cudaError_t launch_wgrad(const WgradParams& p, int grid, cudaStream_t stream) {
+  constexpr int kMaxDevices = 64;
+  static std::once_flag once[kMaxDevices];
+  static cudaError_t attr[kMaxDevices];
+  int dev = 0;
+  cudaError_t e = cudaGetDevice(&dev);
+  if (e != cudaSuccess) return e;
+  if (dev < 0 || dev >= kMaxDevices) return cudaErrorInvalidDevice;
+  std::call_once(once[dev], [&] {
+    attr[dev] = cudaFuncSetAttribute(wgrad_kernel<MGG_T, Cfg>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                     Cfg::SMEM_BYTES);
+  });
+  if (attr[dev] != cudaSuccess) return attr[dev];
   wgrad_kernel<MGG_T, Cfg><<<grid, Cfg::THREADS, Cfg::SMEM_BYTES, stream>>>(p);
+  return cudaGetLastError();
 }
 
 }  // namespace

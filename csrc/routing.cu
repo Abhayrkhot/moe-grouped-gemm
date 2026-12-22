@@ -21,13 +21,17 @@ constexpr int kThreads = 256;
 constexpr int kWarps = kThreads / 32;
 constexpr int kChunk = 4096;  // pairs per block in the histogram and scatter passes
 
+// Expert ids come from device data the host never sees. An id outside [0, E) would index shared memory out of
+// bounds, so it is clamped: a corrupt router gives a wrong layout (mgg.set_debug(True) reports it), never a fault.
+__device__ __forceinline__ int clamp_id(int id, int E) { return min(max(id, 0), E - 1); }
+
 __global__ void __launch_bounds__(kThreads)
     hist_kernel(const int* __restrict__ ids, int n, int E, int* __restrict__ hist) {
   extern __shared__ int sh[];
   for (int e = threadIdx.x; e < E; e += kThreads) sh[e] = 0;
   __syncthreads();
   const int base = blockIdx.x * kChunk;
-  for (int i = base + threadIdx.x; i < min(base + kChunk, n); i += kThreads) atomicAdd(&sh[ids[i]], 1);
+  for (int i = base + threadIdx.x; i < min(base + kChunk, n); i += kThreads) atomicAdd(&sh[clamp_id(ids[i], E)], 1);
   __syncthreads();
   for (int e = threadIdx.x; e < E; e += kThreads) hist[blockIdx.x * E + e] = sh[e];
 }
@@ -75,7 +79,7 @@ __global__ void __launch_bounds__(kThreads)
   for (int r0 = base; r0 < end; r0 += kThreads) {
     const int i = r0 + threadIdx.x;
     const bool valid = i < end;
-    const int e = valid ? ids[i] : E;
+    const int e = valid ? clamp_id(ids[i], E) : E;
     const unsigned peers = __match_any_sync(0xffffffffu, e);
     const int rank = __popc(peers & ((1u << lane) - 1u));
     const int c = __popc(peers);

@@ -208,3 +208,16 @@ def test_swiglu_saturated_gates_stay_finite_and_correct():
     assert torch.isfinite(out).all()
     assert (out.double() - ref).abs().max().item() <= ref.abs().max().item() * 2.0**-8 + 1e-3
     assert full[:, :I].min().item() < -88  # the test really covers the exp-overflow range
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+def test_kernels_work_on_every_device():
+    # Dynamic shared memory above 48 KB must be enabled on each device, not just the first one that ran a kernel.
+    torch.manual_seed(7)
+    for dev in (0, 1, 0, 1):
+        with torch.cuda.device(dev):
+            offsets, slots = make_routing([100, 0, 300])
+            a = rand(slots, 128, dtype=torch.float16, scale=0.3)
+            w = rand(3, 96, 128, dtype=torch.float16, scale=0.1)
+            out = mgg.grouped_gemm(a, w, offsets, config=0)
+            assert_close(out, ref_grouped(a, w, offsets), torch_grouped(a, w, offsets), f"device {dev}")

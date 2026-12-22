@@ -3,6 +3,8 @@
 // translation units lets the build compile them in parallel.
 #include <cuda_runtime.h>
 
+#include <mutex>
+
 #include "configs.h"
 #include "grouped_gemm.cuh"
 #include "launch.h"
@@ -10,19 +12,26 @@
 namespace mgg {
 namespace {
 
+// cudaFuncSetAttribute applies to the current device only, so it is done once per device, not once per process.
 template <typename Cfg, bool NTL>
-void launch_one(const GemmParams& p, int grid, cudaStream_t stream) {
-  using K = decltype(&grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI>);
-  static const cudaError_t attr = [] {
-    cudaError_t e = cudaFuncSetAttribute(grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI>,
-                                         cudaFuncAttributeMaxDynamicSharedMemorySize, Cfg::SMEM_BYTES);
-    if (e != cudaSuccess) return e;
-    return cudaFuncSetAttribute(grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI>,
-                                cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-  }();
-  (void)sizeof(K);
-  if (attr != cudaSuccess) return;  // reported by the caller's cudaGetLastError
+cudaError_t launch_one(const GemmParams& p, int grid, cudaStream_t stream) {
+  constexpr int kMaxDevices = 64;
+  static std::once_flag once[kMaxDevices];
+  static cudaError_t attr[kMaxDevices];
+  int dev = 0;
+  cudaError_t e = cudaGetDevice(&dev);
+  if (e != cudaSuccess) return e;
+  if (dev < 0 || dev >= kMaxDevices) return cudaErrorInvalidDevice;
+  std::call_once(once[dev], [&] {
+    attr[dev] = cudaFuncSetAttribute(grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI>,
+                                     cudaFuncAttributeMaxDynamicSharedMemorySize, Cfg::SMEM_BYTES);
+    if (attr[dev] == cudaSuccess)
+      attr[dev] = cudaFuncSetAttribute(grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI>,
+                                       cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+  });
+  if (attr[dev] != cudaSuccess) return attr[dev];
   grouped_gemm_kernel<MGG_T, Cfg, NTL, MGG_EPI><<<grid, Cfg::THREADS, Cfg::SMEM_BYTES, stream>>>(p);
+  return cudaGetLastError();
 }
 
 template <typename Cfg, bool NTL>
