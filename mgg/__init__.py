@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 
 from . import _C
+from . import tune as _tune
+from .tune import autotune, clear_tuning, load_tuning, save_tuning
 
 __all__ = [
     "grouped_gemm",
@@ -20,6 +22,10 @@ __all__ = [
     "wgrad",
     "select_wgrad_config",
     "wgrad_config_desc",
+    "autotune",
+    "save_tuning",
+    "load_tuning",
+    "clear_tuning",
 ]
 
 _EPI = {"plain": 0, "swiglu": 1}
@@ -103,7 +109,7 @@ def grouped_gemm(
     out: Optional[torch.Tensor] = None,
     out_rows: Optional[int] = None,
     slots: Optional[int] = None,
-    config: Optional[int] = None,
+    config: Optional[Union[int, str]] = None,
     w_nk: bool = True,
     epilogue: str = "plain",
     schedule: Optional[Schedule] = None,
@@ -118,6 +124,8 @@ def grouped_gemm(
     row_scale  float32 [slots]: each output row is multiplied by its scale (routing weight).
     epilogue   "swiglu": w stacks gate and up projections as [E, 2I, K]; the output is
                silu(a @ gate.T) * (a @ up.T) with I columns.
+    config     tile configuration id; None picks the tuned one if `autotune` has seen this problem class and
+               otherwise a static rule; "tune" times every configuration once and caches the winner.
     slots      rows of the sorted token dimension (an upper bound on offsets[-1]); defaults to
                a.shape[0] (or a_rows.numel() when gathering).
     """
@@ -128,8 +136,12 @@ def grouped_gemm(
         slots = a_rows.numel() if a_rows is not None else a.shape[0]
     n = w.shape[1] if w_nk else w.shape[2]
     k = w.shape[2] if w_nk else w.shape[1]
-    if config is None:
-        config = select_config(slots, E, n, k)
+    if config == "tune":
+        config = autotune(a, w, offsets, slots=slots, a_rows=a_rows, w_nk=w_nk, epilogue=epilogue)
+    elif config is None:
+        config = _tune.lookup(E, n, k, slots, a.dtype, w_nk, epilogue)
+        if config is None:
+            config = select_config(slots, E, n, k)
     bm = config_desc(config)["bm"]
     if schedule is None:
         schedule = Schedule(offsets, bm, slots)

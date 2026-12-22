@@ -26,7 +26,11 @@ def torch_gmm_moe(x, ids, wts, w_up, w_down):
     I, topk = two_i // 2, ids.shape[1]
     flat = ids.flatten()
     order = torch.argsort(flat, stable=True)
-    offs = torch.bincount(flat, minlength=E).cumsum(0).to(torch.int32)
+    # scatter_add instead of bincount: bincount reads its maximum on the host, which cannot be captured in a graph
+    counts = torch.zeros(E, dtype=torch.int32, device=flat.device).scatter_add_(
+        0, flat.long(), torch.ones_like(flat, dtype=torch.int32)
+    )
+    offs = counts.cumsum(0).to(torch.int32)
     tok = order // topk
     gu = torch._grouped_mm(x[tok], w_up.transpose(1, 2), offs=offs)
     h = torch.nn.functional.silu(gu[:, :I]) * gu[:, I:]

@@ -135,3 +135,27 @@ def test_cublas_grouped_baseline_agrees():
     out = torch.zeros(slots, 96, dtype=torch.float16, device="cuda")
     CublasGrouped(a, w, counts, out)()
     assert_close(out, ref_grouped(a, w, offsets), torch_grouped(a, w, offsets), "cublas grouped")
+
+
+def test_autotune_picks_a_supported_config_and_caches():
+    torch.manual_seed(5)
+    mgg.clear_tuning()
+    offsets, slots = make_routing([40, 0, 90, 130])
+    a = rand(slots, 128, dtype=torch.float16, scale=0.3)
+    w = rand(4, 96, 128, dtype=torch.float16, scale=0.1)
+    cfg = mgg.autotune(a, w, offsets, iters=2)
+    assert mgg.config_supported(cfg)
+    assert mgg.autotune(a, w, offsets, iters=2) == cfg  # second call hits the cache
+    out = mgg.grouped_gemm(a, w, offsets, config="tune")
+    assert_close(out, ref_grouped(a, w, offsets), torch_grouped(a, w, offsets), "tuned")
+    import json
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        path = f.name
+    mgg.save_tuning(path)
+    mgg.clear_tuning()
+    mgg.load_tuning(path)
+    assert mgg.autotune(a, w, offsets, iters=2) == cfg
+    assert json.load(open(path))
+    mgg.clear_tuning()
