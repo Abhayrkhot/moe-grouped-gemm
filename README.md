@@ -16,8 +16,8 @@ only on shapes, never on the routing, so it never waits on the host and can be c
 * **Integration**: `torch.library` custom ops (works with `torch.compile`), `nn.Module`, run-time autotuner.
 
 All numbers below were measured on one **NVIDIA A100-SXM4-80GB** (Explorer cluster node, driver 570.86, CUDA 12.8,
-PyTorch 2.11) in a single run, on an otherwise idle GPU, whose test suite passed (234 passed, 1 skipped for needing two
-GPUs). Raw data: [results/](results/); every table: [results/RESULTS.md](results/RESULTS.md); how each piece works:
+PyTorch 2.11) in a single run, on an otherwise idle GPU, whose test suite passed (the final code: 236 passed, 1 skipped for needing
+two GPUs). Raw data: [results/](results/); every table: [results/RESULTS.md](results/RESULTS.md); how each piece works:
 [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Results
@@ -71,7 +71,9 @@ trades that memory back for speed. Table in [results/RESULTS.md](results/RESULTS
 * Out-of-contract inputs cannot fault: offsets outside the token range are clamped, expert ids are clamped, schedule
   mismatches trap instead of corrupting memory, and launch errors are raised. `mgg.set_debug(True)` validates index
   values (at the cost of a synchronization).
-* `compute-sanitizer` (memcheck, racecheck, synccheck, initcheck) over the test suite: SANITIZER_PLACEHOLDER
+* `compute-sanitizer` (memcheck, racecheck, synccheck, initcheck) over the test suite: 0 errors, 0 hazards in all four tools
+  ([slurm/sanitize.sbatch](slurm/sanitize.sbatch)). The first run of synccheck found a real defect in an experimental
+  optimization (warps of one block taking different paths around a barrier); the optimization was removed.
 
 ## Install and use
 
