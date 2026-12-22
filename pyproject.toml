@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mgg"
+version = "0.1.0"
+description = "Grouped GEMM kernels and a fused, differentiable mixture-of-experts block for Ampere GPUs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["torch>=2.4"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E741", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+# Benchmarks time closures that are created and called inside the loop that defines their variables.
+"bench/*" = ["B023"]
+"tests/*" = ["B023"]

@@ -1,4 +1,5 @@
 """Grouped GEMM kernels for mixture-of-experts layers (FP16 / BF16, Ampere tensor cores)."""
+
 from __future__ import annotations
 
 from typing import Optional
@@ -7,7 +8,19 @@ import torch
 
 from . import _C
 
-__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info", "config_supported", "wgrad", "select_wgrad_config", "wgrad_config_desc"]
+__all__ = [
+    "grouped_gemm",
+    "make_schedule",
+    "Schedule",
+    "config_desc",
+    "num_configs",
+    "select_config",
+    "kernel_info",
+    "config_supported",
+    "wgrad",
+    "select_wgrad_config",
+    "wgrad_config_desc",
+]
 
 _EPI = {"plain": 0, "swiglu": 1}
 

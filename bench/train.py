@@ -1,5 +1,6 @@
 """Training step (forward + backward) of the MoE block: mgg's differentiable block against the eager
 per-expert loop, both under autograd."""
+
 import argparse
 
 import torch
@@ -43,6 +44,7 @@ def main():
                     for t in (x, wts, w_up, w_down):
                         t.grad = None
                     impl(x, ids, wts, w_up, w_down).backward(dy)
+
                 return f
 
             flops = 18.0 * T * topk * H * I
@@ -52,10 +54,13 @@ def main():
             row["mgg_tflops"] = flops / (row["mgg_ms"] * 1e-3) / 1e12
             row["speedup"] = row["eager_ms"] / row["mgg_ms"]
             rows.append(row)
-            print(f"{name:18s} T={T:5d} eager {row['eager_ms']:8.2f} ms | mgg {row['mgg_ms']:8.2f} ms "
-                  f"({row['mgg_tflops']:.0f} TFLOP/s) | x{row['speedup']:.2f}", flush=True)
+            print(
+                f"{name:18s} T={T:5d} eager {row['eager_ms']:8.2f} ms | mgg {row['mgg_ms']:8.2f} ms "
+                f"({row['mgg_tflops']:.0f} TFLOP/s) | x{row['speedup']:.2f}",
+                flush=True,
+            )
             write_csv(args.out, rows)
-        del w_up, w_down
+        w_up = w_down = None  # free before the next model
 
 
 if __name__ == "__main__":

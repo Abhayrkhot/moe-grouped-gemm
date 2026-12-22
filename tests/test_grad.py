@@ -1,10 +1,10 @@
 import pytest
 import torch
+from _ref import make_routing
+from test_routing import make_ids
 
 import mgg
 from mgg import moe
-from _ref import make_routing
-from test_routing import make_ids
 
 
 def rand(*shape, dtype, scale=1.0):
@@ -49,7 +49,11 @@ def test_wgrad_p_gather():
     off = offsets.tolist()
     for g in range(3):
         lo, hi = off[g], off[g + 1]
-        ref = dy.double()[rows[lo:hi].long()].T @ q.double()[lo:hi] if hi > lo else torch.zeros(64, 96, dtype=torch.float64, device="cuda")
+        ref = (
+            dy.double()[rows[lo:hi].long()].T @ q.double()[lo:hi]
+            if hi > lo
+            else torch.zeros(64, 96, dtype=torch.float64, device="cuda")
+        )
         assert (out[g].double() - ref).abs().max().item() < 5e-2
 
 
@@ -70,8 +74,10 @@ def test_swiglu_kernels():
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("T,E,topk,H,I,skew", [(64, 8, 2, 128, 192, 0.0), (400, 16, 4, 192, 128, 1.0),
-                                               (5, 32, 6, 128, 64, 0.0), (900, 8, 2, 256, 320, 1.5)])
+@pytest.mark.parametrize(
+    "T,E,topk,H,I,skew",
+    [(64, 8, 2, 128, 192, 0.0), (400, 16, 4, 192, 128, 1.0), (5, 32, 6, 128, 64, 0.0), (900, 8, 2, 256, 320, 1.5)],
+)
 def test_moe_gradients(dtype, T, E, topk, H, I, skew):
     """Gradients against float64 autograd of the reference loop; 2x the error of the same
     computation done in the model dtype (the usual rule for half-precision gradients)."""

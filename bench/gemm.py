@@ -7,13 +7,24 @@ Baselines: a Python loop of torch.mm per expert ("loop": what a naive MoE layer 
 and a host-side sync on the counts) and, if this PyTorch has it, torch._grouped_mm. "dense" is
 cuBLAS on one [slots, K] x [K, N] GEMM, the ceiling for a perfectly balanced routing.
 """
+
 import argparse
 import sys
 
 import torch
 
 import mgg
-from bench.common import CublasGrouped, MODELS, bench, gpu_name, offsets_from, roofline_tflops, routing_counts, tflops, write_csv
+from bench.common import (
+    MODELS,
+    CublasGrouped,
+    bench,
+    gpu_name,
+    offsets_from,
+    roofline_tflops,
+    routing_counts,
+    tflops,
+    write_csv,
+)
 
 
 def loop_mm(a, w, counts):
@@ -56,8 +67,18 @@ def main():
                     for g in range(E):  # one expert at a time: no FP32 copy of all the weights
                         w[g].normal_(0, 0.05)
                     flops = 2.0 * slots * N * K
-                    row = dict(model=name, tokens=tokens, skew=skew, gemm=gemm, E=E, N=N, K=K, slots=slots,
-                               max_count=max(counts), dtype=args.dtype)
+                    row = dict(
+                        model=name,
+                        tokens=tokens,
+                        skew=skew,
+                        gemm=gemm,
+                        E=E,
+                        N=N,
+                        K=K,
+                        slots=slots,
+                        max_count=max(counts),
+                        dtype=args.dtype,
+                    )
                     row["loop_ms"] = bench(lambda: loop_mm(a, w, counts))
                     row["loop_tflops"] = tflops(flops, row["loop_ms"])
                     if has_gmm:
@@ -81,7 +102,11 @@ def main():
                     dense_w = w[0]
                     row["dense_ms"] = bench(lambda: torch.mm(dense_a, dense_w.T))
                     row["dense_tflops"] = tflops(flops, row["dense_ms"])
-                    cfgs = [mgg.select_config(slots, E, N, K)] if args.configs == "auto" else [int(c) for c in args.configs.split(",")]
+                    cfgs = (
+                        [mgg.select_config(slots, E, N, K)]
+                        if args.configs == "auto"
+                        else [int(c) for c in args.configs.split(",")]
+                    )
                     best = None
                     for cfg in cfgs:
                         sched = mgg.make_schedule(offsets, mgg.config_desc(cfg)["bm"], slots)
@@ -95,12 +120,18 @@ def main():
                     row["vs_dense"] = row["mgg_tflops"] / row["dense_tflops"]
                     row["vs_roofline"] = row["mgg_tflops"] / row["roofline_tflops"]
                     rows.append(row)
-                    print(f"{name:18s} T={tokens:6d} skew={skew:3.1f} {gemm:4s} slots={slots:6d} "
-                          f"loop {row['loop_tflops']:6.1f}  mgg {row['mgg_tflops']:6.1f}  dense {row['dense_tflops']:6.1f} TFLOP/s "
-                          f"gmm {row.get('gmm_tflops', float('nan')):6.1f} cublasG {row.get('cublas_grouped_tflops', float('nan')):6.1f} | x{row['vs_loop']:.2f} vs loop, {row['vs_dense']*100:.0f}% of dense, "
-                          f"{row['vs_roofline']*100:.0f}% of roofline (cfg {best[0]})", flush=True)
+                    nan = float("nan")
+                    print(
+                        f"{name:18s} T={tokens:6d} skew={skew:3.1f} {gemm:4s} slots={slots:6d} | TFLOP/s: "
+                        f"mgg {row['mgg_tflops']:6.1f}  loop {row['loop_tflops']:6.1f}  "
+                        f"gmm {row.get('gmm_tflops', nan):6.1f}  cublasG {row.get('cublas_grouped_tflops', nan):6.1f}  "
+                        f"dense {row['dense_tflops']:6.1f} | x{row['vs_loop']:.2f} vs loop, "
+                        f"{row['vs_dense'] * 100:.0f}% of dense, {row['vs_roofline'] * 100:.0f}% of roofline "
+                        f"(cfg {best[0]})",
+                        flush=True,
+                    )
                     write_csv(args.out, rows)
-                    del a, w
+                    a = w = None  # free before the next allocation
 
 
 if __name__ == "__main__":

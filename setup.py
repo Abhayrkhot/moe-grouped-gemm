@@ -1,7 +1,8 @@
 """Builds the CUDA extension `mgg._C`.
 
-    TORCH_CUDA_ARCH_LIST="8.0+PTX" python setup.py build_ext --inplace
+TORCH_CUDA_ARCH_LIST="8.0+PTX" python setup.py build_ext --inplace
 """
+
 import os
 
 from setuptools import setup

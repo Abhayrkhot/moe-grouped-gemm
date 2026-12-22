@@ -1,4 +1,5 @@
 """Float64 reference implementations and the error rule shared by the tests."""
+
 import torch
 
 
@@ -40,5 +41,5 @@ def assert_close(got, ref64, torch_out, what=""):
     """|got - ref| must stay within 2x PyTorch's own max error (plus a rounding floor)."""
     err = (got.double() - ref64).abs().max().item()
     base = (torch_out.double() - ref64).abs().max().item()
-    floor = ref64.abs().max().item() * 2.0 ** -9
+    floor = ref64.abs().max().item() * 2.0**-9
     assert err <= 2 * base + floor, f"{what}: max err {err:.4g} vs torch {base:.4g} (floor {floor:.4g})"

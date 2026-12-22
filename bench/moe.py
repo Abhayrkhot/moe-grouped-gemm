@@ -1,11 +1,11 @@
 """Whole MoE feed-forward block: mgg against an eager PyTorch implementation and one built on
 torch._grouped_mm (PyTorch's own grouped GEMM). Prefill-size and decode-size token counts,
 each also replayed from a CUDA graph (the setting where launch count and host syncs matter)."""
+
 import argparse
 
 import torch
 
-import mgg
 from bench.common import MODELS, bench, gpu_name, write_csv
 from mgg import moe
 
@@ -100,12 +100,16 @@ def main():
                     row["vs_torch_gmm"] = row["torch_gmm_ms"] / row["mgg_ms"]
                     row["vs_torch_gmm_graph"] = row["torch_gmm_graph_ms"] / row["mgg_graph_ms"]
                 rows.append(row)
-                print(f"{name:18s} T={T:5d} skew={skew:3.1f} eager {row['eager_ms']:8.3f} ms ({row['eager_kernels']} kernels) | "
-                      f"torch_gmm {row.get('torch_gmm_ms', float('nan')):7.3f} ({row.get('torch_gmm_kernels', 0)}) | "
-                      f"mgg {row['mgg_ms']:7.3f} ({row['mgg_kernels']}) graph {row['mgg_graph_ms']:7.3f} | "
-                      f"x{row['vs_eager']:.1f} vs eager, x{row.get('vs_torch_gmm', float('nan')):.2f} vs torch_gmm", flush=True)
+                print(
+                    f"{name:18s} T={T:5d} skew={skew:3.1f} "
+                    f"eager {row['eager_ms']:8.3f} ms ({row['eager_kernels']} kernels) | "
+                    f"torch_gmm {row.get('torch_gmm_ms', float('nan')):7.3f} ({row.get('torch_gmm_kernels', 0)}) | "
+                    f"mgg {row['mgg_ms']:7.3f} ({row['mgg_kernels']}) graph {row['mgg_graph_ms']:7.3f} | "
+                    f"x{row['vs_eager']:.1f} vs eager, x{row.get('vs_torch_gmm', float('nan')):.2f} vs torch_gmm",
+                    flush=True,
+                )
                 write_csv(args.out, rows)
-        del w_up, w_down
+        w_up = w_down = None  # free before the next model
 
 
 if __name__ == "__main__":

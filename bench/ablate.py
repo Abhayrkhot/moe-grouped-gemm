@@ -1,5 +1,6 @@
 """What each fusion is worth: the MoE forward with one fusion switched off at a time (same kernels,
 extra launches and memory traffic where the fusion is removed)."""
+
 import argparse
 
 import torch
@@ -20,21 +21,38 @@ def variants(x, ids, wts, w_up, w_down):
         cfg_up = mgg.select_config(slots, E, two_i, H)
         cfg_dn = mgg.select_config(slots, E, H, I)
         s_up = mgg.Schedule(r.offsets, mgg.config_desc(cfg_up)["bm"], slots)
-        s_dn = s_up if mgg.config_desc(cfg_dn)["bm"] == s_up.bm else mgg.Schedule(r.offsets, mgg.config_desc(cfg_dn)["bm"], slots)
+        s_dn = (
+            s_up
+            if mgg.config_desc(cfg_dn)["bm"] == s_up.bm
+            else mgg.Schedule(r.offsets, mgg.config_desc(cfg_dn)["bm"], slots)
+        )
         if gather_fused:
             src, a_rows = x, r.a_rows
         else:
             src, a_rows = x[r.a_rows.long()], None  # materialize the permuted tokens
         if swiglu_fused:
-            h = mgg.grouped_gemm(src, w_up, r.offsets, a_rows=a_rows, slots=slots, config=cfg_up, epilogue="swiglu", schedule=s_up)
+            h = mgg.grouped_gemm(
+                src, w_up, r.offsets, a_rows=a_rows, slots=slots, config=cfg_up, epilogue="swiglu", schedule=s_up
+            )
         else:
             gu = mgg.grouped_gemm(src, w_up, r.offsets, a_rows=a_rows, slots=slots, config=cfg_up, schedule=s_up)
             h = _C.swiglu_fwd(gu, None)
         if scatter_fused:
-            out = mgg.grouped_gemm(h, w_down, r.offsets, c_rows=r.order, row_scale=r.sorted_weights, out_rows=slots,
-                                   slots=slots, config=cfg_dn, schedule=s_dn)
+            out = mgg.grouped_gemm(
+                h,
+                w_down,
+                r.offsets,
+                c_rows=r.order,
+                row_scale=r.sorted_weights,
+                out_rows=slots,
+                slots=slots,
+                config=cfg_dn,
+                schedule=s_dn,
+            )
             return moe.combine(out, r.topk)
-        out = mgg.grouped_gemm(h, w_down, r.offsets, row_scale=r.sorted_weights, slots=slots, config=cfg_dn, schedule=s_dn)
+        out = mgg.grouped_gemm(
+            h, w_down, r.offsets, row_scale=r.sorted_weights, slots=slots, config=cfg_dn, schedule=s_dn
+        )
         unsorted = torch.empty_like(out)
         unsorted[r.order.long()] = out  # separate scatter pass
         return moe.combine(unsorted, r.topk)
@@ -77,7 +95,7 @@ def main():
                 rows.append(dict(model=name, tokens=T, variant=vname, ms=ms, vs_full=ms / base))
                 print(f"{name:18s} T={T:5d} {vname:18s} {ms:8.3f} ms  ({ms / base:.2f}x of full)", flush=True)
                 write_csv(args.out, rows)
-        del w_up, w_down
+        w_up = w_down = None  # free before the next model
 
 
 if __name__ == "__main__":

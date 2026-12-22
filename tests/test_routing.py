@@ -1,7 +1,6 @@
 import pytest
 import torch
 
-import mgg
 from mgg import moe
 
 
@@ -12,8 +11,20 @@ def make_ids(T, topk, E, skew=0.0, seed=0):
     return scores.topk(min(topk, E), dim=1).indices.to(torch.int32)
 
 
-@pytest.mark.parametrize("T,topk,E", [(1, 1, 1), (1, 2, 8), (7, 2, 8), (100, 6, 64), (683, 6, 64), (2049, 8, 128),
-                                      (5000, 2, 8), (20000, 8, 257), (300, 8, 1024)])
+@pytest.mark.parametrize(
+    "T,topk,E",
+    [
+        (1, 1, 1),
+        (1, 2, 8),
+        (7, 2, 8),
+        (100, 6, 64),
+        (683, 6, 64),
+        (2049, 8, 128),
+        (5000, 2, 8),
+        (20000, 8, 257),
+        (300, 8, 1024),
+    ],
+)
 @pytest.mark.parametrize("skew", [0.0, 1.5])
 def test_route_matches_stable_argsort(T, topk, E, skew):
     ids = make_ids(T, topk, E, skew)
@@ -44,8 +55,10 @@ def test_combine(dtype, topk, H):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("T,E,topk,H,I,skew", [(64, 8, 2, 128, 192, 0.0), (500, 16, 4, 256, 320, 1.0),
-                                               (3, 64, 6, 128, 96, 0.0), (1200, 32, 8, 192, 128, 1.5)])
+@pytest.mark.parametrize(
+    "T,E,topk,H,I,skew",
+    [(64, 8, 2, 128, 192, 0.0), (500, 16, 4, 256, 320, 1.0), (3, 64, 6, 128, 96, 0.0), (1200, 32, 8, 192, 128, 1.5)],
+)
 def test_moe_forward(dtype, T, E, topk, H, I, skew):
     torch.manual_seed(0)
     x = (torch.randn(T, H, device="cuda") * 0.5).to(dtype)

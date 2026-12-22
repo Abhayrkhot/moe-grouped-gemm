@@ -1,11 +1,11 @@
 """Timing helpers and the MoE workloads used by every benchmark."""
+
 from __future__ import annotations
 
 import csv
 import os
 import statistics
 import subprocess
-from dataclasses import dataclass
 
 import torch
 
@@ -80,7 +80,9 @@ def gpu_name() -> str:
 
 def git_rev() -> str:
     try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
     except Exception:
         return "unknown"
 
@@ -116,8 +118,13 @@ class CublasGrouped:
         start = 0
         for g, c in enumerate(self.counts):
             if c:
-                rows.append((a.data_ptr() + start * self.K * eb, w.data_ptr() + g * self.N * self.K * eb,
-                             out.data_ptr() + start * self.N * eb))
+                rows.append(
+                    (
+                        a.data_ptr() + start * self.K * eb,
+                        w.data_ptr() + g * self.N * self.K * eb,
+                        out.data_ptr() + start * self.N * eb,
+                    )
+                )
             start += c
         self.ptrs = torch.tensor(rows, dtype=torch.int64, device=a.device).T.contiguous() if rows else None
 

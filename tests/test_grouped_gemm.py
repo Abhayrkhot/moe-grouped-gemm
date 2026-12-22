@@ -1,10 +1,8 @@
-import itertools
-
 import pytest
 import torch
+from _ref import assert_close, make_routing, ref_grouped, torch_grouped
 
 import mgg
-from _ref import assert_close, make_routing, ref_grouped, torch_grouped
 
 DTYPES = [torch.float16, torch.bfloat16]
 CONFIGS = [c for c in range(mgg.num_configs()) if not torch.cuda.is_available() or mgg.config_supported(c)]
@@ -118,10 +116,14 @@ def test_checker_rejects_wrong_results():
         assert_close(swapped, ref, t)
 
 
-@pytest.mark.skipif(not (torch.cuda.is_available() and mgg._C.cublas_grouped_available()), reason="needs cuBLAS >= 12.5")
+@pytest.mark.skipif(
+    not (torch.cuda.is_available() and mgg._C.cublas_grouped_available()), reason="needs cuBLAS >= 12.5"
+)
 def test_cublas_grouped_baseline_agrees():
     # The benchmark baseline must itself be right, or the comparison means nothing.
-    import sys, os
+    import os
+    import sys
+
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
     from bench.common import CublasGrouped
 

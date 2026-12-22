@@ -6,6 +6,7 @@ Six launches, none of which synchronizes with the host, so the whole forward can
 CUDA graph and replayed with different routings. Tokens are never permuted in memory: the first GEMM
 reads them through an index and the second writes its rows straight into (token, k) order.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,8 +14,7 @@ from typing import Optional
 
 import torch
 
-from . import _C
-from . import grouped_gemm, select_config, config_desc, Schedule, wgrad
+from . import _C, Schedule, config_desc, grouped_gemm, select_config, wgrad
 
 __all__ = ["Routing", "route", "combine", "moe_forward", "moe", "moe_reference"]
 
@@ -76,8 +76,17 @@ def moe_forward(
     s_up = Schedule(r.offsets, config_desc(cfg_up)["bm"], slots)
     s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
     h = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, epilogue="swiglu", schedule=s_up)
-    out = grouped_gemm(h, w_down, r.offsets, c_rows=r.order, row_scale=r.sorted_weights, out_rows=slots,
-                       slots=slots, config=cfg_dn, schedule=s_dn)
+    out = grouped_gemm(
+        h,
+        w_down,
+        r.offsets,
+        c_rows=r.order,
+        row_scale=r.sorted_weights,
+        out_rows=slots,
+        slots=slots,
+        config=cfg_dn,
+        schedule=s_dn,
+    )
     return combine(out, r.topk)
 
 
@@ -115,7 +124,9 @@ class _MoEFunction(torch.autograd.Function):
         s_dn = s_up if config_desc(cfg_dn)["bm"] == s_up.bm else Schedule(r.offsets, config_desc(cfg_dn)["bm"], slots)
         gu = grouped_gemm(x, w_up, r.offsets, a_rows=r.a_rows, slots=slots, config=cfg_up, schedule=s_up)
         act = _C.swiglu_fwd(gu, None)
-        o = grouped_gemm(act, w_down, r.offsets, c_rows=r.order, out_rows=slots, slots=slots, config=cfg_dn, schedule=s_dn)
+        o = grouped_gemm(
+            act, w_down, r.offsets, c_rows=r.order, out_rows=slots, slots=slots, config=cfg_dn, schedule=s_dn
+        )
         w32 = topk_weights.to(torch.float32).contiguous()
         y = _C.combine_weighted(o, w32.reshape(-1), r.topk)
         ctx.save_for_backward(x, w_up, w_down, gu, o, r.offsets, r.order, r.a_rows, r.sorted_weights, w32)
