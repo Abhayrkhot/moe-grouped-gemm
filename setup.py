@@ -9,6 +9,7 @@ from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 
 SOURCES = [
     "csrc/ext.cpp",
+    "csrc/cublas_baseline.cpp",
     "csrc/schedule.cu",
     "csrc/routing.cu",
     "csrc/elementwise.cu",
@@ -29,6 +30,7 @@ setup(
         CUDAExtension(
             "mgg._C",
             SOURCES,
+            libraries=["cublas"],
             extra_compile_args={
                 "cxx": ["-O3", "-std=c++17"],
                 "nvcc": ["-O3", "-std=c++17", "-lineinfo", "-Xptxas=-v", "--expt-relaxed-constexpr"],

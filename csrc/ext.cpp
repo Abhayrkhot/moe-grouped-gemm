@@ -222,12 +222,17 @@ void wgrad(const Tensor& P, const Tensor& Q, const Tensor& offsets, Tensor& out,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+bool cublas_grouped_available();
+void cublas_grouped(const std::vector<int64_t>& counts, int64_t N, int64_t K, const torch::Tensor& ptrs);
+
 }  // namespace mgg
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("grouped_gemm", &mgg::grouped_gemm);
   m.def("route_permute", &mgg::route_permute, py::arg("topk_ids"), py::arg("num_experts"), py::arg("weights") = py::none());
   m.def("combine", &mgg::combine);
+  m.def("cublas_grouped_available", &mgg::cublas_grouped_available);
+  m.def("cublas_grouped", &mgg::cublas_grouped);
   m.def("swiglu_fwd", &mgg::swiglu_fwd, py::arg("gu"), py::arg("scale") = py::none());
   m.def("swiglu_bwd", &mgg::swiglu_bwd);
   m.def("dot_rows", &mgg::dot_rows);

@@ -116,3 +116,20 @@ def test_checker_rejects_wrong_results():
     swapped = mgg.grouped_gemm(a, w.flip(0), offsets, config=3)
     with pytest.raises(AssertionError):
         assert_close(swapped, ref, t)
+
+
+@pytest.mark.skipif(not (torch.cuda.is_available() and mgg._C.cublas_grouped_available()), reason="needs cuBLAS >= 12.5")
+def test_cublas_grouped_baseline_agrees():
+    # The benchmark baseline must itself be right, or the comparison means nothing.
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    from bench.common import CublasGrouped
+
+    torch.manual_seed(4)
+    counts = [0, 17, 64, 5, 0, 130]
+    offsets, slots = make_routing(counts)
+    a = rand(slots, 128, dtype=torch.float16, scale=0.3)
+    w = rand(len(counts), 96, 128, dtype=torch.float16, scale=0.1)
+    out = torch.zeros(slots, 96, dtype=torch.float16, device="cuda")
+    CublasGrouped(a, w, counts, out)()
+    assert_close(out, ref_grouped(a, w, offsets), torch_grouped(a, w, offsets), "cublas grouped")

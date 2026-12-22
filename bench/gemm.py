@@ -13,7 +13,7 @@ import sys
 import torch
 
 import mgg
-from bench.common import MODELS, bench, gpu_name, offsets_from, roofline_tflops, routing_counts, tflops, write_csv
+from bench.common import CublasGrouped, MODELS, bench, gpu_name, offsets_from, roofline_tflops, routing_counts, tflops, write_csv
 
 
 def loop_mm(a, w, counts):
@@ -68,6 +68,15 @@ def main():
                         except Exception as e:  # not supported on this GPU / build
                             print("  torch._grouped_mm unavailable:", str(e)[:80], file=sys.stderr)
                             has_gmm = False
+                    if args.dtype == "fp16" and mgg._C.cublas_grouped_available():
+                        cout = torch.empty(slots, N, dtype=dtype, device="cuda")
+                        cg = CublasGrouped(a, w, counts, cout)
+                        try:
+                            row["cublas_grouped_ms"] = bench(cg)
+                            row["cublas_grouped_tflops"] = tflops(flops, row["cublas_grouped_ms"])
+                        except Exception as e:
+                            print("  cublas grouped unavailable:", str(e)[:100], file=sys.stderr)
+                        del cout
                     dense_a = a
                     dense_w = w[0]
                     row["dense_ms"] = bench(lambda: torch.mm(dense_a, dense_w.T))
@@ -88,7 +97,7 @@ def main():
                     rows.append(row)
                     print(f"{name:18s} T={tokens:6d} skew={skew:3.1f} {gemm:4s} slots={slots:6d} "
                           f"loop {row['loop_tflops']:6.1f}  mgg {row['mgg_tflops']:6.1f}  dense {row['dense_tflops']:6.1f} TFLOP/s "
-                          f"gmm {row.get('gmm_tflops', float('nan')):6.1f} | x{row['vs_loop']:.2f} vs loop, {row['vs_dense']*100:.0f}% of dense, "
+                          f"gmm {row.get('gmm_tflops', float('nan')):6.1f} cublasG {row.get('cublas_grouped_tflops', float('nan')):6.1f} | x{row['vs_loop']:.2f} vs loop, {row['vs_dense']*100:.0f}% of dense, "
                           f"{row['vs_roofline']*100:.0f}% of roofline (cfg {best[0]})", flush=True)
                     write_csv(args.out, rows)
                     del a, w
