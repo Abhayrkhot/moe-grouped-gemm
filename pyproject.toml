@@ -22,4 +22,5 @@ ignore = ["E741", "B905"]
 [tool.ruff.lint.per-file-ignores]
 # Benchmarks time closures that are created and called inside the loop that defines their variables.
 "bench/*" = ["B023"]
+"bench/make_tables.py" = ["E501"]
 "tests/*" = ["B023"]

@@ -96,13 +96,26 @@ def main():
                 for k, fn in fns.items():
                     row[f"{k}_ms"] = bench(fn, warmup=5, iters=30, flush_l2=False)
                     if k != "eager":  # eager syncs the host, so it cannot be captured
-                        row[f"{k}_graph_ms"] = graph_time(fn, ids, None)
+                        try:
+                            row[f"{k}_graph_ms"] = graph_time(fn, ids, None)
+                        except RuntimeError as e:  # e.g. torch._grouped_mm reads the offsets on the host on sm_80
+                            print(f"  {k}: not capturable in a CUDA graph ({str(e)[:60]}...)")
                     row[f"{k}_kernels"] = count_kernels(fn)
                 row["mgg_tflops"] = flops / (row["mgg_ms"] * 1e-3) / 1e12
+                # Decode-size batches are memory bound: the weights of every expert that received a token
+                # must be read once. Report the achieved HBM bandwidth against the A100's 2039 GB/s.
+                active = int(torch.unique(ids).numel())
+                eb = x.element_size()
+                moved = active * 3 * I * H * eb + (T * H + T * topk * (2 * I + I + H) + T * H) * eb
+                row["active_experts"] = active
+                row["mgg_gbs"] = moved / (row["mgg_ms"] * 1e-3) / 1e9
+                row["mgg_graph_gbs"] = moved / (row["mgg_graph_ms"] * 1e-3) / 1e9
+                row["gmm_graph_capturable"] = int("torch_gmm_graph_ms" in row)
                 row["vs_eager"] = row["eager_ms"] / row["mgg_ms"]
                 if has_gmm:
                     row["vs_torch_gmm"] = row["torch_gmm_ms"] / row["mgg_ms"]
-                    row["vs_torch_gmm_graph"] = row["torch_gmm_graph_ms"] / row["mgg_graph_ms"]
+                    if "torch_gmm_graph_ms" in row:
+                        row["vs_torch_gmm_graph"] = row["torch_gmm_graph_ms"] / row["mgg_graph_ms"]
                 rows.append(row)
                 print(
                     f"{name:18s} T={T:5d} skew={skew:3.1f} "
