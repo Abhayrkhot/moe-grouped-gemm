@@ -191,3 +191,20 @@ def test_out_of_contract_offsets_are_clamped_not_dereferenced():
     assert (out[:20].double() - ref0).abs().max().item() < 5e-2
     ref1 = a[20:32].double() @ w[1].double().T  # expert 1 is clamped to the 12 rows that exist
     assert (out[20:32].double() - ref1).abs().max().item() < 5e-2
+
+
+def test_swiglu_saturated_gates_stay_finite_and_correct():
+    # Gates in the sigmoid's flat regions (exp overflows to inf below -88) must give 0 or the identity, not NaN.
+    torch.manual_seed(6)
+    offsets, slots = make_routing([64, 64])
+    I, K = 64, 64
+    a = rand(slots, K, dtype=torch.float16, scale=1.0)
+    w = torch.zeros(2, 2 * I, K, dtype=torch.float16, device="cuda")
+    w[:, :I, :] = (torch.randn(2, I, K, device="cuda") * 8.0).half()  # gate preactivations of order +-60..250
+    w[:, I:, :] = (torch.randn(2, I, K, device="cuda") * 0.05).half()
+    out = mgg.grouped_gemm(a, w, offsets, config=3, epilogue="swiglu")
+    full = ref_grouped(a, w, offsets)
+    ref = torch.nn.functional.silu(full[:, :I]) * full[:, I:]
+    assert torch.isfinite(out).all()
+    assert (out.double() - ref).abs().max().item() <= ref.abs().max().item() * 2.0**-8 + 1e-3
+    assert full[:, :I].min().item() < -88  # the test really covers the exp-overflow range

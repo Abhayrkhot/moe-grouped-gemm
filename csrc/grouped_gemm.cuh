@@ -258,7 +258,8 @@ __global__ void __launch_bounds__(Cfg::THREADS) grouped_gemm_kernel(const GemmPa
 #pragma unroll
           for (int e = 0; e < 2; ++e) {
             const float gate = acc[i][j][2 * h + e], up = acc[i][j + 1][2 * h + e];
-            o[e] = gate / (1.f + __expf(-gate)) * up * scale;
+            // fast reciprocal: the exact divide costs ~40 instructions per output, ~10% of a K=4096 tile
+            o[e] = __fdividef(gate, 1.f + __expf(-gate)) * up * scale;
           }
           *reinterpret_cast<uint32_t*>(sC + r * C_LD + (j / 2) * 8 + 2 * t) = Dt<T>::pack(o[0], o[1]);
         }

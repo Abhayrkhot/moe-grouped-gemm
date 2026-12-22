@@ -13,7 +13,7 @@
 namespace mgg {
 namespace {
 
-__device__ __forceinline__ float silu(float x) { return x / (1.f + __expf(-x)); }
+__device__ __forceinline__ float silu(float x) { return __fdividef(x, 1.f + __expf(-x)); }
 
 template <typename T>
 __device__ __forceinline__ void unpack8(const int4& v, float (&f)[8]) {
@@ -56,7 +56,7 @@ __global__ void __launch_bounds__(256) swiglu_bwd_kernel(const T* __restrict__ g
     unpack8<T>(*reinterpret_cast<const int4*>(d_act + (size_t)s * I + c), d);
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
-      const float sg = 1.f / (1.f + __expf(-g[j]));
+      const float sg = __fdividef(1.f, 1.f + __expf(-g[j]));
       dg[j] = d[j] * u[j] * sg * (1.f + g[j] * (1.f - sg));  // d/dg [g * sigmoid(g)] = sg * (1 + g * (1 - sg))
       du[j] = d[j] * g[j] * sg;
     }
