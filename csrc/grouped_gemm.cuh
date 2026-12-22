@@ -22,6 +22,8 @@
 // Requires K % 8 == 0 and N % 8 == 0 so every 16-byte chunk is fully inside or outside.
 #pragma once
 
+#include <type_traits>
+
 #include "common.cuh"
 #include "params.h"
 
@@ -204,37 +206,52 @@ __global__ void __launch_bounds__(Cfg::THREADS) grouped_gemm_kernel(const GemmPa
     cp_async_commit();
   }
 
-  uint32_t af[2][MT][4], bf[2][NT][2];
-  cp_async_wait<STAGES - 2>();
-  __syncthreads();
-  if (warp_active)
-    load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(0), stage_b(0), 0, a_row, a_col, b_row, b_col);
-  for (int kt = 0; kt < k_tiles; ++kt) {
-    const int st = kt % STAGES;
+  // The main loop is instantiated twice, with and without MMA work, and a warp-uniform branch picks one.
+  // Guarding each fragment load and MMA with a runtime flag instead would cost ~20% of the mainloop's speed:
+  // the compiler could no longer schedule the loads and MMAs as one straight-line block.
+  auto mainloop = [&](auto active_tag) {
+    constexpr bool ACTIVE = decltype(active_tag)::value;
+    uint32_t af[2][MT][4], bf[2][NT][2];
+    cp_async_wait<STAGES - 2>();
+    __syncthreads();
+    if constexpr (ACTIVE)
+      load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(0), stage_b(0), 0, a_row, a_col, b_row, b_col);
+    for (int kt = 0; kt < k_tiles; ++kt) {
+      const int st = kt % STAGES;
 #pragma unroll
-    for (int s = 0; s < KSTEPS; ++s) {
-      if (s == KSTEPS - 1) {
-        // Slab kt+1 has landed after this wait; the barrier also orders every warp's
-        // reads of slab kt-1's buffer before it is refilled below.
-        cp_async_wait<STAGES - 2>();
-        __syncthreads();
-      }
-      if (warp_active) {
-        if (s + 1 < KSTEPS) {
-          load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[(s + 1) % 2], bf[(s + 1) % 2], stage_a(st), stage_b(st),
-                                                 (s + 1) * 16, a_row, a_col, b_row, b_col);
-        } else if (kt + 1 < k_tiles) {
-          const int nst = (kt + 1) % STAGES;
-          load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(nst), stage_b(nst), 0, a_row, a_col, b_row, b_col);
+      for (int s = 0; s < KSTEPS; ++s) {
+        if (s == KSTEPS - 1) {
+          // Slab kt+1 has landed after this wait; the barrier also orders every warp's
+          // reads of slab kt-1's buffer before it is refilled below.
+          cp_async_wait<STAGES - 2>();
+          __syncthreads();
         }
+        if constexpr (ACTIVE) {
+          if (s + 1 < KSTEPS) {
+            load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[(s + 1) % 2], bf[(s + 1) % 2], stage_a(st), stage_b(st),
+                                                   (s + 1) * 16, a_row, a_col, b_row, b_col);
+          } else if (kt + 1 < k_tiles) {
+            const int nst = (kt + 1) % STAGES;
+            load_fragments<T, Cfg, NT_LAYOUT, EPI>(af[0], bf[0], stage_a(nst), stage_b(nst), 0, a_row, a_col, b_row,
+                                                   b_col);
+          }
+        }
+        if (s == 0) {
+          const int next = kt + STAGES - 1;
+          if (next < k_tiles) load_slab(next % STAGES, next);
+          cp_async_commit();
+        }
+        if constexpr (ACTIVE) mma_step<T, Cfg>(acc, af[s % 2], bf[s % 2]);
       }
-      if (s == 0) {
-        const int next = kt + STAGES - 1;
-        if (next < k_tiles) load_slab(next % STAGES, next);
-        cp_async_commit();
-      }
-      if (warp_active) mma_step<T, Cfg>(acc, af[s % 2], bf[s % 2]);
     }
+  };
+  if constexpr (Cfg::WARPS_M == 1) {
+    mainloop(std::true_type{});  // a single warp row always has valid rows
+  } else {
+    if (warp_active)
+      mainloop(std::true_type{});
+    else
+      mainloop(std::false_type{});
   }
   cp_async_wait<0>();
 

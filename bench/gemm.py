@@ -108,6 +108,12 @@ def main():
                         sched = mgg.make_schedule(offsets, mgg.config_desc(cfg)["bm"], slots)
                         ms = bench(lambda: mgg.grouped_gemm(a, w, offsets, config=cfg, schedule=sched))
                         row[f"cfg{cfg}_tflops"] = tflops(flops, ms)
+                        if args.configs != "auto" and gemm == "up":
+                            # same MMA work with the fused SwiGLU epilogue (output is half as wide)
+                            ms_f = bench(
+                                lambda: mgg.grouped_gemm(a, w, offsets, config=cfg, schedule=sched, epilogue="swiglu")
+                            )
+                            row[f"cfg{cfg}_swiglu_tflops"] = tflops(flops, ms_f)
                         if best is None or ms < best[1]:
                             best = (cfg, ms)
                     row["mgg_cfg"], row["mgg_ms"] = best
