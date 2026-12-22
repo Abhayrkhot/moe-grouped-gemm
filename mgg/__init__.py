@@ -1,0 +1,112 @@
+"""Grouped GEMM kernels for mixture-of-experts layers (FP16 / BF16, Ampere tensor cores)."""
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+
+from . import _C
+
+__all__ = ["grouped_gemm", "make_schedule", "Schedule", "config_desc", "num_configs", "select_config", "kernel_info"]
+
+_EPI = {"plain": 0, "swiglu": 1}
+
+
+def num_configs() -> int:
+    return _C.num_configs()
+
+
+def config_desc(cfg: int) -> dict:
+    keys = ("bm", "bn", "bk", "warps_m", "warps_n", "stages", "group_m")
+    return dict(zip(keys, _C.config_desc(cfg)))
+
+
+def kernel_info(dtype: torch.dtype, cfg: int, *, epilogue: str = "plain", w_nk: bool = True) -> dict:
+    """Registers per thread, local-memory (spill) bytes, shared bytes and threads of one kernel."""
+    regs, local, smem, threads = _C.kernel_info(dtype, _EPI[epilogue], cfg, w_nk)
+    return {"regs": regs, "local_bytes": local, "smem_bytes": smem, "threads": threads}
+
+
+class Schedule:
+    """Tile table for one routing: which expert and rows each GEMM block works on.
+
+    Built on the GPU from the cumulative expert offsets, with no host synchronization, and
+    reusable by every GEMM of a layer that uses the same tile height `bm`.
+    """
+
+    def __init__(self, offsets: torch.Tensor, bm: int, slots: int):
+        self.bm, self.slots, self.num_experts = bm, slots, offsets.numel() - 1
+        self.table = _C.make_schedule(offsets, bm, slots)
+
+
+def make_schedule(offsets: torch.Tensor, bm: int, slots: int) -> Schedule:
+    return Schedule(offsets, bm, slots)
+
+
+def select_config(slots: int, num_experts: int, n: int, k: int) -> int:
+    """Pick a tile configuration from the average number of rows per expert."""
+    avg = slots / max(num_experts, 1)
+    if avg >= 512:
+        return 0
+    if avg >= 192:
+        return 2
+    if avg >= 96:
+        return 3
+    if avg >= 48:
+        return 4
+    if avg >= 24:
+        return 5
+    if avg >= 12:
+        return 6
+    return 7
+
+
+def grouped_gemm(
+    a: torch.Tensor,
+    w: torch.Tensor,
+    offsets: torch.Tensor,
+    *,
+    a_rows: Optional[torch.Tensor] = None,
+    c_rows: Optional[torch.Tensor] = None,
+    row_scale: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
+    out_rows: Optional[int] = None,
+    slots: Optional[int] = None,
+    config: Optional[int] = None,
+    w_nk: bool = True,
+    epilogue: str = "plain",
+    schedule: Optional[Schedule] = None,
+) -> torch.Tensor:
+    """Per-expert matmul in one launch.
+
+    Rows `offsets[g]:offsets[g+1]` of the (sorted) token dimension are multiplied by expert g's
+    weight: `out[rows] = a[rows] @ w[g].T` (`w_nk`, w is [E, N, K]) or `a[rows] @ w[g]` (w is [E, K, N]).
+
+    a_rows     int32 [slots]: gather, so row `slot` of the product reads `a[a_rows[slot]]`.
+    c_rows     int32 [slots]: scatter, so the result of `slot` is written to `out[c_rows[slot]]`.
+    row_scale  float32 [slots]: each output row is multiplied by its scale (routing weight).
+    epilogue   "swiglu": w stacks gate and up projections as [E, 2I, K]; the output is
+               silu(a @ gate.T) * (a @ up.T) with I columns.
+    slots      rows of the sorted token dimension (an upper bound on offsets[-1]); defaults to
+               a.shape[0] (or a_rows.numel() when gathering).
+    """
+    E = w.shape[0]
+    if offsets.dtype != torch.int32 or offsets.numel() != E + 1:
+        raise ValueError(f"offsets must be int32 with E+1={E + 1} entries")
+    if slots is None:
+        slots = a_rows.numel() if a_rows is not None else a.shape[0]
+    n = w.shape[1] if w_nk else w.shape[2]
+    k = w.shape[2] if w_nk else w.shape[1]
+    if config is None:
+        config = select_config(slots, E, n, k)
+    bm = config_desc(config)["bm"]
+    if schedule is None:
+        schedule = Schedule(offsets, bm, slots)
+    elif schedule.bm != bm or schedule.slots < slots or schedule.num_experts != E:
+        raise ValueError("schedule was built for a different tile height, expert count or row count")
+    n_out = n // 2 if epilogue == "swiglu" else n
+    if out is None:
+        rows = out_rows if out_rows is not None else (slots if c_rows is None else int(slots))
+        out = torch.empty(rows, n_out, dtype=a.dtype, device=a.device)
+    _C.grouped_gemm(a, w, schedule.table, out, a_rows, c_rows, row_scale, slots, config, w_nk, _EPI[epilogue])
+    return out

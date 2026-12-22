@@ -1,0 +1,145 @@
+// PyTorch bindings. Everything here validates its inputs; the kernels trust them.
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <torch/extension.h>
+
+#include <optional>
+
+#include "configs.h"
+#include "launch.h"
+
+namespace mgg {
+namespace {
+
+using torch::Tensor;
+
+void check_cuda(const Tensor& t, const char* name) {
+  TORCH_CHECK(t.is_cuda(), name, " must be a CUDA tensor");
+  TORCH_CHECK(t.is_contiguous(), name, " must be contiguous");
+}
+
+void check_idx(const std::optional<Tensor>& t, const char* name, int64_t rows, const Tensor& like) {
+  if (!t) return;
+  check_cuda(*t, name);
+  TORCH_CHECK(t->scalar_type() == torch::kInt32, name, " must be int32");
+  TORCH_CHECK(t->dim() == 1 && t->size(0) >= rows, name, " must have at least ", rows, " entries");
+  TORCH_CHECK(t->device() == like.device(), name, " is on a different device");
+}
+
+Launcher pick(torch::ScalarType dt, int epi, int cfg, bool nt) {
+  const bool half = dt == torch::kHalf;
+  if (epi == EPI_PLAIN) return half ? get_fp16_plain(cfg, nt) : get_bf16_plain(cfg, nt);
+  return half ? get_fp16_swiglu(cfg, nt) : get_bf16_swiglu(cfg, nt);
+}
+
+}  // namespace
+
+std::vector<int64_t> config_desc(int64_t cfg) {
+  TORCH_CHECK(cfg >= 0 && cfg < kNumConfigs, "config id out of range");
+  const auto& c = kConfigs[cfg];
+  return {c.bm, c.bn, c.bk, c.warps_m, c.warps_n, c.stages, c.group_m};
+}
+
+int64_t num_configs() { return kNumConfigs; }
+
+std::vector<int64_t> kernel_info(torch::ScalarType dt, int64_t epi, int64_t cfg, bool nt) {
+  TORCH_CHECK(cfg >= 0 && cfg < kNumConfigs, "config id out of range");
+  const bool half = dt == torch::kHalf;
+  KernelInfo k = epi == EPI_PLAIN ? (half ? info_fp16_plain(cfg, nt) : info_bf16_plain(cfg, nt))
+                                  : (half ? info_fp16_swiglu(cfg, nt) : info_bf16_swiglu(cfg, nt));
+  return {k.regs, k.local_bytes, k.smem_bytes, k.threads};
+}
+
+// Tile table for `offsets` (int32 [E+1], cumulative row counts) and tile height `bm`.
+// `total_rows` is the capacity of the token dimension (an upper bound on offsets[E]).
+Tensor make_schedule(const Tensor& offsets, int64_t bm, int64_t total_rows) {
+  check_cuda(offsets, "offsets");
+  TORCH_CHECK(offsets.scalar_type() == torch::kInt32 && offsets.dim() == 1, "offsets must be int32 [E+1]");
+  const int64_t E = offsets.size(0) - 1;
+  TORCH_CHECK(E >= 1 && E <= kMaxExperts, "number of experts must be in [1, ", kMaxExperts, "]");
+  TORCH_CHECK(bm > 0 && total_rows >= 0 && total_rows < (1LL << 31), "invalid bm / total_rows");
+  const c10::cuda::CUDAGuard guard(offsets.device());
+  const int max_tiles = max_tiles_bound(total_rows, static_cast<int>(E), static_cast<int>(bm));
+  Tensor table = torch::empty({static_cast<int64_t>(max_tiles) + 1, 4}, offsets.options());
+  build_schedule(offsets.data_ptr<int>(), static_cast<int>(E), static_cast<int>(bm), max_tiles,
+                 reinterpret_cast<TileEntry*>(table.data_ptr<int>()), at::cuda::getCurrentCUDAStream());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return table;
+}
+
+// out = grouped_gemm(a, w, schedule): see grouped_gemm.cuh.
+//   a        [rows, K] (gathered through a_rows when given: then a is [n_src, K])
+//   w        [E, N, K] when w_nk, else [E, K, N]
+//   out      [*, N] or [*, N/2] for SwiGLU; written at row c_rows[slot] or slot
+void grouped_gemm(const Tensor& a, const Tensor& w, const Tensor& sched, Tensor& out, std::optional<Tensor> a_rows,
+                  std::optional<Tensor> c_rows, std::optional<Tensor> row_scale, int64_t slots, int64_t cfg,
+                  bool w_nk, int64_t epi) {
+  check_cuda(a, "a");
+  check_cuda(w, "w");
+  check_cuda(sched, "schedule");
+  check_cuda(out, "out");
+  TORCH_CHECK(a.scalar_type() == torch::kHalf || a.scalar_type() == torch::kBFloat16, "a must be float16 or bfloat16");
+  TORCH_CHECK(w.scalar_type() == a.scalar_type() && out.scalar_type() == a.scalar_type(),
+              "a, w and out must share a dtype");
+  TORCH_CHECK(a.device() == w.device() && a.device() == out.device() && a.device() == sched.device(),
+              "all tensors must be on one device");
+  TORCH_CHECK(cfg >= 0 && cfg < kNumConfigs, "config id out of range");
+  TORCH_CHECK(epi == EPI_PLAIN || epi == EPI_SWIGLU, "unknown epilogue");
+  TORCH_CHECK(a.dim() == 2 && w.dim() == 3 && out.dim() == 2, "a [rows,K], w [E,*,*], out [rows,*]");
+  const int64_t E = w.size(0);
+  const int64_t N = w_nk ? w.size(1) : w.size(2);
+  const int64_t K = w_nk ? w.size(2) : w.size(1);
+  TORCH_CHECK(a.size(1) == K, "a has K=", a.size(1), " but w has K=", K);
+  TORCH_CHECK(K % 8 == 0 && N % 8 == 0, "K and N must be multiples of 8 (16-byte chunks)");
+  TORCH_CHECK(epi == EPI_PLAIN || N % 16 == 0, "SwiGLU needs an even gate/up split: N % 16 == 0");
+  const int64_t n_out = epi == EPI_SWIGLU ? N / 2 : N;
+  TORCH_CHECK(out.size(1) == n_out, "out must have ", n_out, " columns");
+  TORCH_CHECK(w.numel() < (1LL << 40) && a.numel() < (1LL << 40), "tensor too large");
+  TORCH_CHECK(slots >= 0 && slots < (1LL << 31), "slots out of range");
+  const auto& cd = kConfigs[cfg];
+  const int64_t max_tiles = sched.size(0) - 1;
+  TORCH_CHECK(sched.dim() == 2 && sched.size(1) == 4 && sched.scalar_type() == torch::kInt32 && max_tiles >= 0,
+              "schedule must be the int32 [tiles+1, 4] table from make_schedule");
+  TORCH_CHECK(max_tiles >= max_tiles_bound(slots, static_cast<int>(E), cd.bm),
+              "schedule was built for fewer rows or another tile height than this call needs");
+  check_idx(a_rows, "a_rows", slots, a);
+  check_idx(c_rows, "c_rows", slots, a);
+  if (!a_rows) TORCH_CHECK(a.size(0) >= slots, "a has fewer rows than slots");
+  if (!c_rows) TORCH_CHECK(out.size(0) >= slots, "out has fewer rows than slots");
+  if (row_scale) {
+    check_cuda(*row_scale, "row_scale");
+    TORCH_CHECK(row_scale->scalar_type() == torch::kFloat32 && row_scale->numel() >= slots,
+                "row_scale must be float32 with one entry per slot");
+  }
+  if (slots == 0) return;
+
+  const c10::cuda::CUDAGuard guard(a.device());
+  GemmParams p{};
+  p.A = a.data_ptr();
+  p.W = w.data_ptr();
+  p.C = out.data_ptr();
+  p.sched = reinterpret_cast<const TileEntry*>(sched.data_ptr<int>());
+  p.a_rows = a_rows ? a_rows->data_ptr<int>() : nullptr;
+  p.c_rows = c_rows ? c_rows->data_ptr<int>() : nullptr;
+  p.row_scale = row_scale ? row_scale->data_ptr<float>() : nullptr;
+  p.N = static_cast<int>(N);
+  p.K = static_cast<int>(K);
+  const int bn_out = epi == EPI_SWIGLU ? cd.bn / 2 : cd.bn;
+  p.tiles_n = static_cast<int>((n_out + bn_out - 1) / bn_out);
+  p.w_stride = N * K;
+  const int64_t grid = max_tiles * p.tiles_n;
+  TORCH_CHECK(grid < (1LL << 31), "grid too large");
+  pick(a.scalar_type(), static_cast<int>(epi), static_cast<int>(cfg), w_nk)(p, static_cast<int>(grid),
+                                                                           at::cuda::getCurrentCUDAStream());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+}  // namespace mgg
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("grouped_gemm", &mgg::grouped_gemm);
+  m.def("make_schedule", &mgg::make_schedule);
+  m.def("config_desc", &mgg::config_desc);
+  m.def("num_configs", &mgg::num_configs);
+  m.def("kernel_info", &mgg::kernel_info);
+}

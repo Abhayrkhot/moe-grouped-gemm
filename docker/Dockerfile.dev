@@ -1,0 +1,10 @@
+# Dev image for the correctness loop on the box (RTX 3050 Ti, sm_86). sm_86 runs the same
+# mma.sync m16n8k16 / cp.async / ldmatrix instructions as the A100 (sm_80), so kernel logic is
+# checked here in seconds; performance is measured only on A100s.
+FROM nvidia/cuda:12.8.1-devel-ubuntu24.04
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-dev python3-pip python3-venv ninja-build git \
+    && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu128 \
+    && /opt/venv/bin/pip install --no-cache-dir pytest numpy setuptools wheel
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /work
